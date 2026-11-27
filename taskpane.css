@@ -20,3 +20,14 @@ li.row.old { opacity:.8; }
 .badge { display:inline-block; font-size:10px; padding:1px 6px; border-radius:8px; margin-right:4px; background:#f0f0f0; color:#444; }
 .badge.latest { background:#dff6dd; color:#0e700e; } .badge.attached { background:#fff4ce; color:#7a5c00; }
 .actions { display:flex; flex-direction:column; gap:4px; align-items:flex-end; }
+
+#nav { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:6px 0; }
+#nav[hidden] { display:none; }
+#crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:4px; font-size:12px; min-width:0; }
+#crumbs .sep { color:var(--grey); }
+#crumbs .here { font-weight:600; word-break:break-word; }
+.icon-wrap { display:flex; width:16px; padding-top:2px; }
+.icon-folder { width:16px; height:16px; color:#ca5010; }
+li.row.folder { cursor:pointer; }
+.name-btn { font-weight:600; text-align:left; word-break:break-word; }
+.badge.folder { background:#fff4ce; color:#7a5c00; }

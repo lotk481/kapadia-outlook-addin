@@ -66,17 +66,20 @@ export function familyKey(name, folder = '') {
 export function mapDriveItem(item, driveId) {
   const parent = item.parentReference || {};
   const path = (parent.path || '').replace(/^.*root:/, '') || '/';
+  const isFolder = !!item.folder;
   return {
     id: item.id,
     driveId: parent.driveId || driveId,
+    parentId: parent.id || '',
     name: item.name,
     modified: item.lastModifiedDateTime || item.createdDateTime || '',
     size: item.size || 0,
+    childCount: typeof item.folder?.childCount === 'number' ? item.folder.childCount : undefined,
     folderPath: path,
     webUrl: item.webUrl || '',
-    isFolder: !!item.folder,
+    isFolder,
     isFile: !!item.file,
-    tag: classify(item.name || ''),
+    tag: isFolder ? 'Folder' : classify(item.name || ''),
   };
 }
 
@@ -125,4 +128,55 @@ export function toBase64(bytes) {
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
   return btoa(s);
+}
+
+/** Folders A–Z (case-insensitive), then attachable files newest first with isLatest flags. */
+export function sortFolders(folders) {
+  return [...folders].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+export function presentItems(items, allTypes = false) {
+  const folders = sortFolders(items.filter((i) => i.isFolder));
+  const files = markLatest(sortNewestFirst(items.filter((i) => i.isFile && isAttachable(i.name, allTypes))));
+  return [...folders, ...files];
+}
+
+export function countFoldersAndFiles(items) {
+  return {
+    folders: items.filter((i) => i.isFolder).length,
+    files: items.filter((i) => i.isFile).length,
+  };
+}
+
+/** Status line for search results or a browsed folder. */
+export function statusCounts(items, { note = '', folderName = '' } = {}) {
+  const { folders, files } = countFoldersAndFiles(items);
+  const f = `${folders} folder${folders === 1 ? '' : 's'}`;
+  const n = `${files} file${files === 1 ? '' : 's'}`;
+  if (folderName) return `${f}, ${n} in ${folderName}.`;
+  const newest = files ? ', newest first' : '';
+  return `${f}, ${n}${newest}. ${note}`.trim();
+}
+
+/** Only files can be selected or attached. */
+export function isSelectable(item) {
+  return !!(item && item.isFile && !item.isFolder);
+}
+
+/** Breadcrumb stack: each entry is { id, name, driveId }. Empty stack = search results. */
+export function enterFolder(crumbs, folder) {
+  return [...crumbs, { id: folder.id, name: folder.name, driveId: folder.driveId }];
+}
+
+export function goBack(crumbs) {
+  return crumbs.length ? crumbs.slice(0, -1) : crumbs;
+}
+
+export function jumpToCrumb(crumbs, index) {
+  if (index < 0) return [];
+  return crumbs.slice(0, index + 1);
+}
+
+export function currentFolder(crumbs) {
+  return crumbs.length ? crumbs[crumbs.length - 1] : null;
 }

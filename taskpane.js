@@ -1,12 +1,14 @@
-import { extractMatterNumbers, humanSize, fmtDate, MAX_ATTACH_BYTES } from './logic.js';
+import { extractMatterNumbers, humanSize, fmtDate, MAX_ATTACH_BYTES, isSelectable, enterFolder, goBack, jumpToCrumb, currentFolder, statusCounts } from './logic.js';
 import { createAuth } from './auth.js';
 import { createGraph } from './graph.js';
 
 /* global Office */
 const cfg = window.ADDIN_CONFIG;
 const $ = (id) => document.getElementById(id);
-const state = { items: [], selected: new Set(), attachedNames: new Set() };
+const state = { items: [], selected: new Map(), attachedNames: new Set(), crumbs: [], searchItems: [], searchNote: '' };
 let graph;
+
+const FOLDER_ICON = '<svg class="icon-folder" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1.75 3.5A1.25 1.25 0 0 1 3 2.25h2.3c.3 0 .58.11.8.31l.9.84h5.75A1.25 1.25 0 0 1 14 4.65v7.6A1.25 1.25 0 0 1 12.75 13.5h-9.5A1.25 1.25 0 0 1 2 12.25v-8.5c0-.14.11-.25.25-.25Z"/></svg>';
 
 function setStatus(msg, cls = '') { const s = $('status'); s.textContent = msg; s.className = cls; }
 const officeItem = () => Office.context.mailbox.item; // works in new-message, reply, and forward compose
@@ -26,34 +28,86 @@ async function prefillFromSubject() {
   } catch { /* not in compose or no subject */ }
 }
 
+function renderCrumbs() {
+  const nav = $('nav');
+  const crumbsEl = $('crumbs');
+  crumbsEl.replaceChildren();
+  if (!state.crumbs.length) { nav.hidden = true; return; }
+  nav.hidden = false;
+  const addCrumb = (label, onClick, current) => {
+    if (onClick) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'link'; b.textContent = label; b.onclick = onClick;
+      crumbsEl.append(b);
+    } else {
+      const s = document.createElement('span'); s.className = 'here'; s.textContent = label; crumbsEl.append(s);
+    }
+    if (!current) {
+      const sep = document.createElement('span'); sep.className = 'sep'; sep.textContent = '/'; sep.setAttribute('aria-hidden', 'true'); crumbsEl.append(sep);
+    }
+  };
+  addCrumb('Search results', () => goTo(-1), false);
+  state.crumbs.forEach((c, i) => addCrumb(c.name, i === state.crumbs.length - 1 ? null : () => goTo(i), i === state.crumbs.length - 1));
+}
+
+function folderMeta(it) {
+  const bits = [];
+  if (typeof it.childCount === 'number') bits.push(`${it.childCount} item${it.childCount === 1 ? '' : 's'}`);
+  if (it.folderPath && it.folderPath !== '/') bits.push(it.folderPath);
+  return bits.join(' · ');
+}
+
 function render() {
   const ul = $('results'); ul.replaceChildren();
   state.items.forEach((it) => {
-    const li = document.createElement('li'); li.className = `row${it.isLatest ? '' : ' old'}`;
-    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = state.selected.has(it.id); cb.setAttribute('aria-label', `Select ${it.name}`);
-    cb.onchange = () => { cb.checked ? state.selected.add(it.id) : state.selected.delete(it.id); updateBar(); };
+    const li = document.createElement('li');
+    li.className = `row${it.isFolder ? ' folder' : it.isLatest ? '' : ' old'}`;
+    let lead;
+    if (it.isFolder) {
+      lead = document.createElement('span'); lead.className = 'icon-wrap'; lead.innerHTML = FOLDER_ICON;
+    } else {
+      lead = document.createElement('input'); lead.type = 'checkbox'; lead.checked = state.selected.has(it.id); lead.setAttribute('aria-label', `Select ${it.name}`);
+      lead.onchange = () => { if (lead.checked) state.selected.set(it.id, it); else state.selected.delete(it.id); updateBar(); };
+    }
     const info = document.createElement('div');
-    const name = document.createElement('div'); name.className = 'name'; name.textContent = it.name;
+    const name = document.createElement('div'); name.className = 'name';
+    if (it.isFolder) {
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'link name-btn'; btn.textContent = it.name;
+      btn.onclick = () => openFolder(it);
+      name.append(btn);
+      li.onclick = (e) => { if (!e.target.closest('a, button')) openFolder(it); };
+    } else {
+      name.textContent = it.name;
+    }
     const badges = document.createElement('div');
     const mk = (t, c) => { const s = document.createElement('span'); s.className = `badge ${c || ''}`; s.textContent = t; badges.append(s); };
-    if (it.isLatest && it.familyCount > 1) mk('Latest', 'latest');
-    mk(it.tag);
-    if (state.attachedNames.has(it.name.toLowerCase())) mk('Already attached', 'attached');
+    if (it.isFolder) mk('Folder', 'folder');
+    else {
+      if (it.isLatest && it.familyCount > 1) mk('Latest', 'latest');
+      mk(it.tag);
+      if (state.attachedNames.has(it.name.toLowerCase())) mk('Already attached', 'attached');
+    }
     const meta = document.createElement('div'); meta.className = 'meta';
-    meta.textContent = `${fmtDate(it.modified)} · ${humanSize(it.size)} · ${it.folderPath}`;
+    meta.textContent = it.isFolder ? folderMeta(it) : `${fmtDate(it.modified)} · ${humanSize(it.size)} · ${it.folderPath}`;
     info.append(name, badges, meta);
     const act = document.createElement('div'); act.className = 'actions';
-    const btn = document.createElement('button'); btn.textContent = 'Attach'; btn.onclick = () => attach([it], btn);
-    const open = document.createElement('a'); open.href = it.webUrl; open.target = '_blank'; open.rel = 'noopener'; open.textContent = 'Open'; 
-    act.append(btn, open);
-    li.append(cb, info, act); ul.append(li);
+    if (!it.isFolder) {
+      const btn = document.createElement('button'); btn.textContent = 'Attach'; btn.onclick = () => attach([it], btn);
+      act.append(btn);
+    }
+    if (it.webUrl) {
+      const open = document.createElement('a'); open.href = it.webUrl; open.target = '_blank'; open.rel = 'noopener'; open.textContent = 'Open';
+      act.append(open);
+    }
+    li.append(lead, info, act); ul.append(li);
   });
-  $('bar').hidden = !state.items.length; updateBar();
+  $('bar').hidden = !state.items.length && !state.selected.size; updateBar();
+  renderCrumbs();
 }
 function updateBar() { const n = state.selected.size; const b = $('attachSel'); b.disabled = !n; b.textContent = `Attach selected (${n})`; }
 
 async function attach(items, btn) {
   let ok = 0; const errs = [];
+  items = items.filter(isSelectable);
   if (btn) btn.disabled = true;
   for (const it of items) {
     try {
@@ -69,17 +123,51 @@ async function attach(items, btn) {
   setStatus(errs.length ? `${ok} attached. Problems: ${errs.join('; ')}` : `${ok} file${ok === 1 ? '' : 's'} attached.`, errs.length ? 'error' : 'ok');
 }
 
+async function loadFolder(folder) {
+  setStatus(`Opening ${folder.name}…`);
+  const { items, note } = await graph.listChildren(folder, { allTypes: $('allTypes').checked });
+  state.items = items; render();
+  setStatus(statusCounts(items, { folderName: note || folder.name }));
+}
+
+async function openFolder(folder) {
+  state.crumbs = enterFolder(state.crumbs, folder);
+  try { await loadFolder(folder); }
+  catch (e) { state.crumbs = goBack(state.crumbs); renderCrumbs(); setStatus(e.message, 'error'); }
+}
+
+async function goTo(index) {
+  state.crumbs = jumpToCrumb(state.crumbs, index);
+  const cur = currentFolder(state.crumbs);
+  if (!cur) {
+    state.items = state.searchItems; render();
+    setStatus(state.searchItems.length ? statusCounts(state.searchItems, { note: state.searchNote }) : `No files found. ${state.searchNote}`);
+    return;
+  }
+  try { await loadFolder(cur); }
+  catch (e) { setStatus(e.message, 'error'); }
+}
+
 async function runSearch() {
   const q = $('q').value.trim();
   if (!q) return;
-  setStatus('Searching…'); $('go').disabled = true; state.selected.clear();
+  setStatus('Searching…'); $('go').disabled = true; state.selected.clear(); state.crumbs = [];
   try {
     await loadAttached();
     const { items, note } = await graph.search(q, { allTypes: $('allTypes').checked });
-    state.items = items; render();
-    setStatus(items.length ? `${items.length} file${items.length === 1 ? '' : 's'}, newest first. ${note}` : `No files found. ${note}`);
+    state.items = items; state.searchItems = items; state.searchNote = note; render();
+    setStatus(items.length ? statusCounts(items, { note }) : `No files found. ${note}`);
   } catch (e) { setStatus(e.message, 'error'); }
   finally { $('go').disabled = false; }
+}
+
+async function onAllTypesChange() {
+  const cur = currentFolder(state.crumbs);
+  if (cur) {
+    try { await loadFolder(cur); } catch (e) { setStatus(e.message, 'error'); }
+  } else if ($('q').value.trim()) {
+    runSearch();
+  }
 }
 
 Office.onReady(async (info) => {
@@ -87,8 +175,9 @@ Office.onReady(async (info) => {
   const auth = createAuth(cfg);
   graph = createGraph({ getToken: auth.getToken, config: cfg, storage: sessionStorage });
   $('searchForm').addEventListener('submit', (e) => { e.preventDefault(); runSearch(); });
-  $('allTypes').addEventListener('change', runSearch);
-  $('attachSel').addEventListener('click', () => attach(state.items.filter((i) => state.selected.has(i.id)), $('attachSel')));
+  $('allTypes').addEventListener('change', onAllTypesChange);
+  $('back').addEventListener('click', () => goTo(state.crumbs.length - 2));
+  $('attachSel').addEventListener('click', () => attach([...state.selected.values()], $('attachSel')));
   if (/__CLIENT_ID__|__TENANT_ID__/.test(cfg.clientId + cfg.tenantId)) { setStatus('Not configured: run scripts/configure.mjs (see README).', 'error'); return; }
   await auth.init();
   prefillFromSubject();

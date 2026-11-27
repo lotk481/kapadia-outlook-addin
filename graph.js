@@ -1,4 +1,4 @@
-import { parseQuery, folderMatchesMatter, mapDriveItem, isAttachable, dedupeById, sortNewestFirst, markLatest, escapeSearchTerm, toBase64 } from './logic.js';
+import { parseQuery, folderMatchesMatter, mapDriveItem, dedupeById, presentItems, escapeSearchTerm, toBase64 } from './logic.js';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SELECT = '$select=id,name,size,webUrl,lastModifiedDateTime,createdDateTime,file,folder,parentReference';
@@ -61,35 +61,49 @@ export function createGraph({ getToken, config, fetchImpl = (...a) => fetch(...a
     return drivePromise;
   }
 
-  /** Breadth-first file listing under a folder, bounded by depth and file count. */
-  async function listFilesUnder(driveId, folderId, { maxDepth, maxFiles }) {
+  /** Breadth-first listing of files and subfolders under a folder, bounded by depth and file count. */
+  async function listUnder(driveId, folderId, { maxDepth, maxFiles }) {
     const files = [];
+    const folders = [];
     let level = [folderId];
     for (let depth = 0; depth <= maxDepth && level.length && files.length < maxFiles; depth++) {
       const nextLevel = [];
       const batches = await Promise.all(level.map((id) => pages(`/drives/${driveId}/items/${id}/children?$top=200&${SELECT}`)));
       for (const kids of batches) {
         for (const k of kids) {
-          if (k.folder) nextLevel.push(k.id);
-          else if (k.file) files.push(mapDriveItem(k, driveId));
+          if (k.folder) {
+            nextLevel.push(k.id);
+            folders.push(mapDriveItem(k, driveId));
+          } else if (k.file) files.push(mapDriveItem(k, driveId));
         }
       }
       level = nextLevel;
     }
-    return files.slice(0, maxFiles);
+    return { files: files.slice(0, maxFiles), folders };
+  }
+
+  async function listFilesUnder(driveId, folderId, opts) {
+    return (await listUnder(driveId, folderId, opts)).files;
+  }
+
+  /** Immediate children of a folder: folders first, then attachable files. */
+  async function listChildren(folder, { allTypes = false } = {}) {
+    const driveId = folder.driveId;
+    const kids = await pages(`/drives/${driveId}/items/${folder.id}/children?$top=200&${SELECT}`);
+    return { items: presentItems(kids.map((k) => mapDriveItem(k, driveId)), allTypes), note: folder.name || '' };
   }
 
   /**
-   * Search by matter number or free text. Returns { items, note } with newest first and isLatest flags.
-   * Matter number: find folders whose name contains the number (anywhere in the library), list their files,
-   * plus any files matching the number by name. Text: Graph drive search on file names/content.
+   * Search by matter number or free text. Returns { items, note }: folders first, then files newest first with isLatest flags.
+   * Matter number: find folders whose name contains the number (anywhere in the library), include those folders
+   * and their subfolders, list their files, plus any files matching the number by name. Text: Graph drive search.
    */
   async function search(rawQuery, { allTypes = false } = {}) {
     const q = parseQuery(rawQuery);
     if (!q.text) return { items: [], note: 'Enter a matter number or file name.' };
     const driveId = await resolveDrive();
     const hits = await pages(`/drives/${driveId}/root/search(q='${escapeSearchTerm(q.text)}')?$top=200&${SELECT}`, 400);
-    let files = hits.filter((h) => h.file).map((h) => mapDriveItem(h, driveId));
+    let collected = hits.map((h) => mapDriveItem(h, driveId));
     let note = '';
     if (q.type === 'matter') {
       let folders = hits.filter((h) => h.folder && folderMatchesMatter(h.name, q.number));
@@ -104,12 +118,15 @@ export function createGraph({ getToken, config, fetchImpl = (...a) => fetch(...a
       }
       // Prefer top-most matter folders (a subfolder called "4748 deed" is already inside the matter folder).
       const tops = folders.filter((f) => !folders.some((o) => o.id !== f.id && (f.parentReference?.path || '').includes(`/${o.name}`) && folderMatchesMatter(o.name, q.number)));
-      const lists = await Promise.all(tops.map((f) => listFilesUnder(driveId, f.id, { maxDepth: config.maxFolderDepth ?? 4, maxFiles: config.maxFilesPerMatter ?? 400 })));
-      files = files.concat(...lists);
+      const lists = await Promise.all(tops.map((f) => listUnder(driveId, f.id, { maxDepth: config.maxFolderDepth ?? 4, maxFiles: config.maxFilesPerMatter ?? 400 })));
+      collected = collected.concat(
+        tops.map((f) => mapDriveItem(f, driveId)),
+        ...lists.map((l) => l.folders),
+        ...lists.map((l) => l.files),
+      );
       note = tops.length ? `Matter folder${tops.length > 1 ? 's' : ''}: ${tops.map((f) => f.name).join(' | ')}` : 'No folder named with that matter number was found; showing file-name matches.';
     }
-    files = dedupeById(files).filter((f) => isAttachable(f.name, allTypes));
-    return { items: markLatest(sortNewestFirst(files)), note };
+    return { items: presentItems(dedupeById(collected), allTypes), note };
   }
 
   /** Download a file as base64 (Graph /content follows its redirect to a pre-authenticated URL). */
@@ -118,5 +135,5 @@ export function createGraph({ getToken, config, fetchImpl = (...a) => fetch(...a
     return toBase64(new Uint8Array(await res.arrayBuffer()));
   }
 
-  return { call, search, resolveDrive, downloadBase64, listFilesUnder };
+  return { call, search, resolveDrive, downloadBase64, listFilesUnder, listChildren };
 }
