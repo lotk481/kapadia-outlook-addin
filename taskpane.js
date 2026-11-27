@@ -51,7 +51,7 @@ function renderCrumbs() {
 
 function folderMeta(it) {
   const bits = [];
-  if (typeof it.childCount === 'number') bits.push(`${it.childCount} item${it.childCount === 1 ? '' : 's'}`);
+  if (typeof it.childCount === 'number' && it.childCount > 0) bits.push(`${it.childCount} item${it.childCount === 1 ? '' : 's'}`);
   if (it.folderPath && it.folderPath !== '/') bits.push(it.folderPath);
   return bits.join(' · ');
 }
