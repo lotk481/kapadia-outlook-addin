@@ -1,0 +1,7 @@
+{
+  "globalHeaders": {
+    "Content-Security-Policy": "frame-ancestors https://*.office.com https://*.outlook.com https://*.microsoft.com https://*.office365.com https://outlook.office.com https://outlook.office365.com",
+    "X-Content-Type-Options": "nosniff"
+  },
+  "mimeTypes": { ".js": "text/javascript" }
+}

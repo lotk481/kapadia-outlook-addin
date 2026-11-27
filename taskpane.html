@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Find &amp; Attach</title>
+  <link rel="stylesheet" href="taskpane.css" />
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <script src="msal-browser.min.js"></script>
+  <script src="config.js"></script>
+</head>
+<body>
+  <header><h1>Find &amp; Attach</h1><div class="sub">Real Estate Files · SharePoint</div></header>
+  <form id="searchForm" role="search">
+    <input id="q" type="search" placeholder="Matter # (e.g. 4748) or file name" autocomplete="off" aria-label="Search" />
+    <button id="go" type="submit">Search</button>
+  </form>
+  <div id="chips" aria-label="Matter numbers found in subject"></div>
+  <label class="opt"><input type="checkbox" id="allTypes" /> Include all file types (default: PDF &amp; Word)</label>
+  <div id="status" role="status" aria-live="polite"></div>
+  <div class="bar" id="bar" hidden>
+    <button id="attachSel" type="button" disabled>Attach selected (0)</button>
+  </div>
+  <ul id="results"></ul>
+  <script type="module" src="taskpane.js"></script>
+</body>
+</html>

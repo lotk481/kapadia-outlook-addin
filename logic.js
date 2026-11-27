@@ -1,0 +1,128 @@
+// Pure helpers (no DOM, no Office, no network) so they can be unit-tested in Node.
+export const ATTACHABLE_EXT = ['pdf', 'doc', 'docx'];
+export const MAX_ATTACH_BYTES = 25 * 1024 * 1024; // keep under Exchange's per-message limit
+
+/** Matter-number candidates from a subject/body: 4-digit numbers, skipping years 1900-2099. */
+export function extractMatterNumbers(text) {
+  if (!text) return [];
+  const out = [];
+  for (const m of String(text).matchAll(/(?<![\d$.,])(\d{4})(?![\d,]|\.\d)/g)) {
+    const n = Number(m[1]);
+    if (n >= 1900 && n <= 2099) continue;
+    if (!out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
+}
+
+/** Classify what the user typed: a matter number (3-5 digits, optional #) or free text. */
+export function parseQuery(q) {
+  const t = String(q || '').trim();
+  const m = t.match(/^#?\s*(\d{3,5})$/);
+  if (m) return { type: 'matter', number: m[1], text: m[1] };
+  return { type: 'text', number: null, text: t };
+}
+
+export function extOf(name) {
+  const i = String(name).lastIndexOf('.');
+  return i < 0 ? '' : name.slice(i + 1).toLowerCase();
+}
+
+export function isAttachable(name, allTypes = false) {
+  const e = extOf(name);
+  return allTypes ? e !== '' : ATTACHABLE_EXT.includes(e);
+}
+
+/** Does a folder name belong to this matter? e.g. "4748 Ingenito", "4748 - 12 Main St", "#4748". */
+export function folderMatchesMatter(folderName, number) {
+  return new RegExp(`(^|[^\\d])#?${number}([^\\d]|$)`).test(String(folderName));
+}
+
+const TAGS = [
+  ['Rider', /rider|redline|red-line/i],
+  ['Contract', /contract|agreement of sale|\bpsa\b/i],
+  ['Inspection', /inspection/i],
+  ['Deed', /deed|quitclaim/i],
+  ['Title', /title|survey|binder|policy|commitment/i],
+  ['Closing', /closing|settlement|\bcd\b|\bhud\b|\balta\b/i],
+  ['Mortgage', /mortgage|commitment|payoff|lender/i],
+];
+export function classify(name) {
+  for (const [tag, re] of TAGS) if (re.test(name)) return tag;
+  return 'Other';
+}
+
+/** Key grouping versions of one document: strips version/draft/date noise. */
+export function familyKey(name, folder = '') {
+  const base = String(name).replace(/\.[^.]+$/, '').toLowerCase()
+    .replace(/\b\d{1,2}[-_.\/]\d{1,2}([-_.\/]\d{2,4})?\b/g, ' ')
+    .replace(/\bv(er(sion)?)?\s*\d+\b/g, ' ')
+    .replace(/\(\d+\)/g, ' ')
+    .replace(/\b(final|draft|signed|executed|revised|rev\d*|copy|updated|new|scan(ned)?)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+  return `${String(folder).toLowerCase()}|${base}`;
+}
+
+/** Map a Graph driveItem to the row model the UI uses. */
+export function mapDriveItem(item, driveId) {
+  const parent = item.parentReference || {};
+  const path = (parent.path || '').replace(/^.*root:/, '') || '/';
+  return {
+    id: item.id,
+    driveId: parent.driveId || driveId,
+    name: item.name,
+    modified: item.lastModifiedDateTime || item.createdDateTime || '',
+    size: item.size || 0,
+    folderPath: path,
+    webUrl: item.webUrl || '',
+    isFolder: !!item.folder,
+    isFile: !!item.file,
+    tag: classify(item.name || ''),
+  };
+}
+
+/** Newest first; ties by name. Invalid/missing dates sort last. */
+export function sortNewestFirst(items) {
+  const t = (x) => { const v = Date.parse(x.modified); return Number.isNaN(v) ? -Infinity : v; };
+  return [...items].sort((a, b) => (t(b) - t(a)) || a.name.localeCompare(b.name));
+}
+
+/** Adds isLatest=true to the newest file of each family (same folder + same base name). */
+export function markLatest(items) {
+  const best = new Map();
+  const t = (x) => { const v = Date.parse(x.modified); return Number.isNaN(v) ? -Infinity : v; };
+  for (const it of items) {
+    const k = familyKey(it.name, it.folderPath);
+    if (!best.has(k) || t(it) > t(best.get(k))) best.set(k, it);
+  }
+  return items.map((it) => ({ ...it, isLatest: best.get(familyKey(it.name, it.folderPath)) === it, familyCount: items.filter((o) => familyKey(o.name, o.folderPath) === familyKey(it.name, it.folderPath)).length }));
+}
+
+export function dedupeById(items) {
+  const seen = new Set();
+  return items.filter((i) => (seen.has(i.id) ? false : (seen.add(i.id), true)));
+}
+
+export function humanSize(n) {
+  if (!n) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+
+export function fmtDate(iso, locale = 'en-US', timeZone = 'America/New_York') {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString(locale, { timeZone, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+/** Escape a value for Graph's search(q='...') path segment. */
+export function escapeSearchTerm(q) {
+  return encodeURIComponent(String(q).replace(/'/g, "''").replace(/[\\"]/g, ' '));
+}
+
+export function toBase64(bytes) {
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(s);
+}
