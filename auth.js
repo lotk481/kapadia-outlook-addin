@@ -21,17 +21,18 @@ export function createAuth(config) {
     return mode;
   }
 
-  async function naaToken() {
-    const req = { scopes: config.scopes };
+  async function naaToken(scopes) {
+    const req = { scopes };
     try { return (await pca.acquireTokenSilent(req)).accessToken; }
     catch { return (await pca.acquireTokenPopup(req)).accessToken; }
   }
 
-  function dialogToken() {
-    const cached = JSON.parse(sessionStorage.getItem(SS_KEY) || 'null');
+  function dialogToken(scopes) {
+    const key = `${SS_KEY}.${scopes.join(' ')}`;
+    const cached = JSON.parse(sessionStorage.getItem(key) || 'null');
     if (cached && cached.expiresOn - Date.now() > 120000) return Promise.resolve(cached.accessToken);
     return new Promise((resolve, reject) => {
-      const url = `${location.origin}${location.pathname.replace(/[^/]*$/, '')}dialog.html`;
+      const url = `${location.origin}${location.pathname.replace(/[^/]*$/, '')}dialog.html?scopes=${encodeURIComponent(scopes.join(' '))}`;
       Office.context.ui.displayDialogAsync(url, { height: 60, width: 30, promptBeforeOpen: false }, (r) => {
         if (r.status !== Office.AsyncResultStatus.Succeeded) return reject(new Error(`Could not open sign-in window: ${r.error.message}`));
         const dlg = r.value;
@@ -39,7 +40,7 @@ export function createAuth(config) {
           dlg.close();
           const msg = JSON.parse(arg.message);
           if (msg.error) return reject(new Error(msg.error));
-          sessionStorage.setItem(SS_KEY, JSON.stringify(msg));
+          sessionStorage.setItem(key, JSON.stringify(msg));
           resolve(msg.accessToken);
         });
         dlg.addEventHandler(Office.EventType.DialogEventReceived, () => reject(new Error('Sign-in window was closed.')));
@@ -47,9 +48,20 @@ export function createAuth(config) {
     });
   }
 
-  async function getToken() {
+  /** scopes defaults to the read-only config.scopes; File to Matter passes config.writeScopes for uploads. */
+  async function getToken(scopes) {
+    const sc = scopes && scopes.length ? scopes : config.scopes;
     if (!mode) await init();
-    return mode === 'naa' ? naaToken() : dialogToken();
+    try {
+      return await (mode === 'naa' ? naaToken(sc) : dialogToken(sc));
+    } catch (e) {
+      const m = String(e?.message || e);
+      if (/AADSTS65001|consent_required|AADSTS90094|admin/i.test(m)) {
+        const err = new Error(`Needs admin consent for ${sc.join(', ')} on the add-in's app registration (Entra). Ask Tejas to grant it; nothing was saved.`);
+        err.consent = true; throw err;
+      }
+      throw e;
+    }
   }
   return { init, getToken, get mode() { return mode; } };
 }

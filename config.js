@@ -6,6 +6,12 @@ window.ADDIN_CONFIG = {
   sitePath: '/sites/RealEstateFiles',
   libraryName: 'Documents',              // Graph drive name on RealEstateFiles (URL path is Shared Documents); also the default on other Kapadia sites
   scopes: ['Sites.Read.All'],           // + implicit User.Read; Files.Read.All also works if you drop site lookup
+  writeScopes: ['Sites.ReadWrite.All'], // File to Matter uploads only; needs admin consent (see README "v1.1 approvals")
+  milestonesList: 'Case Milestones',      // Matter sidebar data source (RealEstateFiles site)
+  // Optional Case Milestones columns (internal names) the sidebar will show once they exist; null = auto-detect common names.
+  milestoneExtraFields: { titleField: null, lenderField: null, mortgageField: null, addressField: null, otherAttorneyField: null },
+  // PracticePanther via the firm's token service (pp-service/). OFF until credentials exist and the service is deployed.
+  pp: { enabled: false, serviceUrl: '' }, // e.g. { enabled: true, serviceUrl: 'https://kapadia-pp.azurewebsites.net' }
   maxFolderDepth: 4,
   maxFilesPerMatter: 400,
 };

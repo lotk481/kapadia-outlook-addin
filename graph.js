@@ -1,4 +1,5 @@
 import { parseQuery, folderMatchesMatter, mapDriveItem, dedupeById, presentItems, escapeSearchTerm, toBase64 } from './logic.js';
+import { parseMatterFolder, isBlockedFolderName, findExistingSubfolder } from './matter.js';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SELECT = '$select=id,name,size,webUrl,lastModifiedDateTime,createdDateTime,file,folder,parentReference';
@@ -8,10 +9,18 @@ const SELECT = '$select=id,name,size,webUrl,lastModifiedDateTime,createdDateTime
  * Delegated permissions mean each signed-in user only ever sees what SharePoint already lets them see.
  */
 export function createGraph({ getToken, config, fetchImpl = (...a) => fetch(...a), base = GRAPH, storage = null }) {
-  async function call(url, { raw = false } = {}) {
+  /**
+   * One Graph request with retry on 429/503. `write: true` asks for the write scopes (config.writeScopes),
+   * which need admin consent for Sites.ReadWrite.All; reads keep using the read-only scopes.
+   */
+  async function call(url, { raw = false, method = 'GET', body, headers = {}, write = false } = {}) {
     const full = url.startsWith('http') ? url : base + url;
     for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await fetchImpl(full, { headers: { Authorization: `Bearer ${await getToken()}` } });
+      const token = await getToken(write ? (config.writeScopes || ['Sites.ReadWrite.All']) : undefined);
+      const h = { Authorization: `Bearer ${token}`, ...headers };
+      let payload = body;
+      if (body && !(body instanceof Uint8Array) && !(body instanceof ArrayBuffer) && typeof body === 'object') { payload = JSON.stringify(body); h['Content-Type'] = 'application/json'; }
+      const res = await fetchImpl(full, { method, headers: h, body: payload });
       if (res.status === 429 || res.status === 503) {
         const wait = Number(res.headers?.get?.('Retry-After') || 1) * 1000;
         await new Promise((r) => setTimeout(r, Math.min(wait, 5000)));
@@ -24,7 +33,9 @@ export function createGraph({ getToken, config, fetchImpl = (...a) => fetch(...a
         err.status = res.status;
         throw err;
       }
-      return raw ? res : res.json();
+      if (raw) return res;
+      if (res.status === 204) return {};
+      return res.json();
     }
     throw new Error('Graph is throttling requests; try again in a moment.');
   }
@@ -135,5 +146,86 @@ export function createGraph({ getToken, config, fetchImpl = (...a) => fetch(...a
     return toBase64(new Uint8Array(await res.arrayBuffer()));
   }
 
-  return { call, search, resolveDrive, downloadBase64, listFilesUnder, listChildren };
+  /* ---------- Read-mode features: matter folders, filing, Case Milestones ---------- */
+
+  /** Root matter folders of the library ("4772 - Dodeja ..."), parsed. Wire/bank folders are never returned. */
+  async function listMatterFolders() {
+    const driveId = await resolveDrive();
+    const key = `addin.matterFolders.${driveId}`;
+    const cached = storage && JSON.parse(storage.getItem(key) || 'null');
+    if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.list;
+    const root = await pages(`/drives/${driveId}/root/children?$top=999&$select=id,name,folder,webUrl`, 5000);
+    const list = root.filter((r) => r.folder && !isBlockedFolderName(r.name)).map((r) => {
+      const p = parseMatterFolder(r.name);
+      return p ? { ...p, id: r.id, driveId, webUrl: r.webUrl } : null;
+    }).filter(Boolean);
+    storage?.setItem(key, JSON.stringify({ at: Date.now(), list }));
+    return list;
+  }
+
+  /** Immediate children (files and folders) of a folder with name + size, for the duplicate check. */
+  async function listFolderRaw(driveId, folderId) {
+    const kids = await pages(`/drives/${driveId}/items/${folderId}/children?$top=999&$select=id,name,size,folder,file,webUrl`, 5000);
+    return kids.map((k) => ({ id: k.id, name: k.name, size: k.size || 0, isFolder: !!k.folder, webUrl: k.webUrl }));
+  }
+
+  /** Return the subfolder `name` under parent (reusing "Inspections" for "Inspection" etc.); create it if missing. */
+  async function ensureSubfolder(driveId, parentId, name) {
+    if (isBlockedFolderName(name)) throw new Error('Wire/bank folders are not used by this add-in.');
+    const kids = await listFolderRaw(driveId, parentId);
+    const existing = findExistingSubfolder(kids.filter((k) => k.isFolder).map((k) => k.name), name);
+    if (existing) return { ...kids.find((k) => k.isFolder && k.name === existing), driveId, created: false };
+    try {
+      const made = await call(`/drives/${driveId}/items/${parentId}/children`, { method: 'POST', write: true, body: { name, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' } });
+      return { id: made.id, name: made.name, webUrl: made.webUrl, driveId, isFolder: true, created: true };
+    } catch (e) {
+      if (e.status !== 409) throw e;
+      const again = (await listFolderRaw(driveId, parentId)).find((k) => k.isFolder && k.name.toLowerCase() === name.toLowerCase());
+      if (!again) throw e;
+      return { ...again, driveId, created: false };
+    }
+  }
+
+  /** Upload bytes as a new file; never overwrites (conflictBehavior=fail). Large files use an upload session. */
+  async function uploadNew(driveId, parentId, name, bytes, { chunkSize = 320 * 1024 * 12 } = {}) {
+    const enc = encodeURIComponent(name);
+    if (bytes.length <= 4 * 1024 * 1024) {
+      return call(`/drives/${driveId}/items/${parentId}:/${enc}:/content?@microsoft.graph.conflictBehavior=fail`, {
+        method: 'PUT', write: true, body: bytes, headers: { 'Content-Type': 'application/octet-stream' },
+      });
+    }
+    const session = await call(`/drives/${driveId}/items/${parentId}:/${enc}:/createUploadSession`, {
+      method: 'POST', write: true, body: { item: { '@microsoft.graph.conflictBehavior': 'fail', name } },
+    });
+    let last = null;
+    for (let start = 0; start < bytes.length; start += chunkSize) {
+      const end = Math.min(start + chunkSize, bytes.length);
+      // The upload URL is pre-authenticated: no Authorization header may be sent to it.
+      const res = await fetchImpl(session.uploadUrl, {
+        method: 'PUT', body: bytes.subarray(start, end),
+        headers: { 'Content-Range': `bytes ${start}-${end - 1}/${bytes.length}`, 'Content-Length': String(end - start) },
+      });
+      if (!res.ok && res.status !== 202) { const err = new Error(`Upload failed (${res.status})`); err.status = res.status; throw err; }
+      last = res.status === 202 ? null : await res.json().catch(() => null);
+    }
+    return last || {};
+  }
+
+  /** Case Milestones (or another list on the same site) items as plain field objects. Cached 10 minutes. */
+  let sitePromise = null;
+  const siteId = () => (sitePromise ||= call(`/sites/${config.siteHostname}:${config.sitePath}?$select=id`).then((s) => s.id).catch((e) => { sitePromise = null; throw e; }));
+  async function readList(displayName) {
+    const key = `addin.list.${displayName}`;
+    const cached = storage && JSON.parse(storage.getItem(key) || 'null');
+    if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.items;
+    const sid = await siteId();
+    const lists = (await call(`/sites/${sid}/lists?$select=id,displayName&$top=200`)).value || [];
+    const list = lists.find((l) => l.displayName.toLowerCase() === displayName.toLowerCase());
+    if (!list) throw new Error(`SharePoint list "${displayName}" not found.`);
+    const items = (await pages(`/sites/${sid}/lists/${list.id}/items?$expand=fields&$top=500`, 5000)).map((i) => i.fields || {});
+    storage?.setItem(key, JSON.stringify({ at: Date.now(), items }));
+    return items;
+  }
+
+  return { call, search, resolveDrive, downloadBase64, listFilesUnder, listChildren, listMatterFolders, listFolderRaw, ensureSubfolder, uploadNew, readList };
 }

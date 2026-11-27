@@ -1,0 +1,348 @@
+// Pure helpers for the read-mode features (File to Matter + Matter sidebar). No DOM, no Office, no network.
+import { extractMatterNumbers } from './logic.js';
+
+/* ---------------- Matter folders ---------------- */
+
+const NAME_STOP = new Set(['and', 'from', 'to', 'the', 'llc', 'inc', 'corp', 'co', 'company', 'management', 'estate', 'of', 'trust',
+  'seller', 'buyer', 'purchase', 'sale', 'properties', 'property', 'group', 'holdings', 'realty', 'development', 'investments', 'enterprises', 'mr', 'mrs', 'ms', 'jr', 'sr']);
+
+/** Parse a root matter folder name like "4772 - Dodeja, Amit & Sarker, Tumpa from E-O Suralik" or "KSG ... - 3789". */
+export function parseMatterFolder(name) {
+  const s = String(name || '').trim();
+  const lead = s.match(/^#?(\d{4})\b/);
+  const trail = !lead && s.match(/(?:^|[^\d])(\d{4})\s*$/);
+  const number = lead ? lead[1] : trail ? trail[1] : null;
+  if (!number) return null;
+  const rest = s.replace(/^#?\d{4}\s*[-–—:]*\s*/, '').replace(/[-–—\s]*\d{4}\s*$/, '');
+  const tokens = [...new Set(rest.toLowerCase().split(/[^a-z0-9'-]+/).map((t) => t.replace(/^['-]+|['-]+$/g, ''))
+    .filter((t) => t.length >= 4 && !NAME_STOP.has(t) && !/^\d+$/.test(t)))];
+  return { number, name: s, label: rest, tokens };
+}
+
+/** Wire/bank folders are never offered as a destination. */
+export function isBlockedFolderName(name) {
+  return /\bwire|\bbank(ing)?\b|\bach\b|\bssn\b|social security/i.test(String(name || ''));
+}
+
+/* ---------------- Address helpers ---------------- */
+
+const SUFFIX = { street: 'st', st: 'st', avenue: 'ave', ave: 'ave', av: 'ave', road: 'rd', rd: 'rd', drive: 'dr', dr: 'dr', lane: 'ln', ln: 'ln',
+  place: 'pl', pl: 'pl', court: 'ct', ct: 'ct', boulevard: 'blvd', blvd: 'blvd', terrace: 'ter', ter: 'ter', way: 'way', circle: 'cir', cir: 'cir',
+  parkway: 'pkwy', pkwy: 'pkwy', highway: 'hwy', hwy: 'hwy', square: 'sq', sq: 'sq', trail: 'trl', trl: 'trl', plaza: 'plz' };
+
+/** "2343 Monica Pl, Scotch Plains" → "2343 monica" (street number + first street word). Null if none. */
+export function addressKey(text) {
+  const m = String(text || '').match(/\b(\d{1,6}[a-z]?)\s+((?:[nsew]\.?\s+)?[a-z0-9][a-z0-9'.-]*)(?:\s+[a-z][a-z'.-]*){0,3}?\s+(street|st|avenue|ave|av|road|rd|drive|dr|lane|ln|place|pl|court|ct|boulevard|blvd|terrace|ter|way|circle|cir|parkway|pkwy|highway|hwy|square|sq|trail|trl|plaza)\b/i);
+  if (!m) return null;
+  return `${m[1].toLowerCase()} ${m[2].toLowerCase().replace(/[.']/g, '')}`;
+}
+
+/** All street-address keys found in a text. */
+export function addressKeys(text) {
+  const out = new Set();
+  const re = /\b\d{1,6}[a-z]?\s+(?:[nsew]\.?\s+)?[a-z0-9][a-z0-9'.-]*(?:\s+[a-z][a-z'.-]*){0,3}?\s+(?:street|st|avenue|ave|av|road|rd|drive|dr|lane|ln|place|pl|court|ct|boulevard|blvd|terrace|ter|way|circle|cir|parkway|pkwy|highway|hwy|square|sq|trail|trl|plaza)\b/gi;
+  for (const m of String(text || '').matchAll(re)) { const k = addressKey(m[0]); if (k) out.add(k); }
+  return [...out];
+}
+export { SUFFIX as STREET_SUFFIXES };
+
+/* ---------------- Matter matching ---------------- */
+
+const lc = (s) => String(s || '').toLowerCase();
+const wordIn = (hay, w) => new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(hay);
+
+/**
+ * Rank matters for an email.
+ * email: { subject, body, from, recipients: [emails], attachmentNames: [] }
+ * matters: [{ number, name, tokens, address?, emails?: { client: [], opposing: [], realtor: [] } }]
+ * Returns [{ matter, score, reasons }] best first (score > 0 only).
+ */
+export function rankMatters(email, matters) {
+  const subject = lc(email.subject);
+  const body = lc(email.body).slice(0, 20000);
+  const attach = lc((email.attachmentNames || []).join(' | '));
+  const addrs = (email.participants || [email.from, ...(email.recipients || [])]).map(lc).filter(Boolean);
+  const subjNums = new Set(extractMatterNumbers(email.subject));
+  const bodyNums = new Set(extractMatterNumbers(String(email.body || '').slice(0, 20000)));
+  const attNums = new Set(extractMatterNumbers((email.attachmentNames || []).join(' ')));
+  const subjAddr = new Set(addressKeys(email.subject));
+  const bodyAddr = new Set(addressKeys(String(email.body || '').slice(0, 20000)));
+  const out = [];
+  for (const m of matters) {
+    let score = 0; const reasons = [];
+    if (subjNums.has(m.number)) { score += 100; reasons.push(`matter no. ${m.number} in subject`); }
+    else if (attNums.has(m.number)) { score += 60; reasons.push(`matter no. ${m.number} in attachment name`); }
+    else if (bodyNums.has(m.number)) { score += 50; reasons.push(`matter no. ${m.number} in body`); }
+    const ak = m.address ? addressKey(m.address) : null;
+    if (ak) {
+      if (subjAddr.has(ak)) { score += 80; reasons.push('property address in subject'); }
+      else if (bodyAddr.has(ak) || addressKeys(attach).includes(ak)) { score += 55; reasons.push('property address in email'); }
+    }
+    const em = m.emails || {};
+    const hit = (list) => (list || []).map(lc).filter(Boolean).find((e) => addrs.includes(e));
+    const c = hit(em.client); if (c) { score += 60; reasons.push('client email'); }
+    const o = hit(em.opposing); if (o) { score += 12; reasons.push('other attorney email'); }
+    const r = hit(em.realtor); if (r) { score += 10; reasons.push('realtor email'); }
+    let nameScore = 0; const names = [];
+    for (const t of m.tokens || []) {
+      if (wordIn(subject, t)) { nameScore += 30; names.push(t); }
+      else if (wordIn(attach, t)) { nameScore += 20; names.push(t); }
+      else if (wordIn(body, t)) { nameScore += 10; names.push(t); }
+    }
+    if (nameScore) { score += Math.min(nameScore, 60); reasons.push(`party name${names.length > 1 ? 's' : ''}: ${names.join(', ')}`); }
+    if (score > 0) out.push({ matter: m, score, reasons });
+  }
+  return out.sort((a, b) => b.score - a.score || Number(b.matter.number) - Number(a.matter.number));
+}
+
+/** Auto-pick only when the best match is clearly ahead (score ≥ 30, e.g. a party name in the subject, and ≥ 1.5× the runner-up). */
+export function autoPick(ranked) {
+  if (!ranked.length) return null;
+  const [a, b] = ranked;
+  if (a.score < 30) return null;
+  if (b && b.score * 1.5 > a.score) return null;
+  return a;
+}
+
+/* ---------------- Subfolders ---------------- */
+
+export const STANDARD_SUBFOLDERS = ['C&R', 'Title', 'Deposit', 'Inspection', 'Mortgage', 'Commission', 'Closing', 'HOA', 'Addendum', 'CO&Smoke', 'Seller documents', 'Retainer', 'Correspondence'];
+
+const SUB_RULES = [
+  ['Inspection', /inspect|radon|termite|\bwdi\b|sewer scope|repair (estimate|request|credit)|engineer'?s report/i],
+  ['Title', /\btitle\b|binder|survey|commitment for title|schedule [ab]\b|judgment search|tax search/i],
+  ['Deposit', /deposit|escrow (receipt|money)|earnest money/i],
+  ['Mortgage', /mortgage commitment|commitment letter|\blender\b|appraisal|loan approval|clear to close|\bctc\b/i],
+  ['Commission', /commission|broker'?s? (fee|invoice)|\bcda\b/i],
+  ['Closing', /closing disclosure|\bcd\b|settlement statement|\balta\b|\bhud\b|closing statement|payoff/i],
+  ['CO&Smoke', /\bc\.?c\.?o\b|certificate of occupancy|smoke|carbon monoxide|fire extinguisher/i],
+  ['HOA', /\bhoa\b|condo (docs|association)|homeowners'? association|resale certificate/i],
+  ['C&R', /attorney review|rider|contract of sale|\bcontract\b|redline/i],
+  ['Addendum', /addendum|amendment/i],
+];
+
+/** Suggest a subfolder from the email subject + attachment names. */
+export function suggestSubfolder(subject, attachmentNames = [], body = '') {
+  const s = `${subject || ''} ${(attachmentNames || []).join(' ')}`;
+  for (const [f, re] of SUB_RULES) if (re.test(s)) return f;
+  const b = String(body || '').slice(0, 4000);
+  for (const [f, re] of SUB_RULES) if (re.test(b)) return f;
+  return 'Correspondence';
+}
+
+const subKey = (n) => lc(n).replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '').replace(/s$/, '');
+
+/** Find an existing subfolder equivalent to `want` ("Inspection" ≈ "Inspections", "Commissions" ≈ "Commission"). */
+export function findExistingSubfolder(existingNames, want) {
+  const k = subKey(want);
+  return (existingNames || []).find((n) => subKey(n) === k) || null;
+}
+
+/* ---------------- Duplicate check ---------------- */
+
+/**
+ * Tejas rule: never copy a duplicate into SharePoint. A file is a duplicate if the destination folder already
+ * holds a file with the same name (case-insensitive), OR a file with the same size in bytes AND the same
+ * file extension (so a 5 KB .pdf is not "the same" as a 5 KB .docx).
+ * existing: [{ name, size }]. Returns { duplicate: bool, reason, match }.
+ */
+export function duplicateCheck(existing, candidate) {
+  const name = lc(candidate.name).trim();
+  const byName = (existing || []).find((e) => lc(e.name).trim() === name);
+  if (byName) return { duplicate: true, reason: 'same name', match: byName.name };
+  if (candidate.size > 0) {
+    const ext = extOfName(candidate.name);
+    const bySize = (existing || []).find((e) => !e.isFolder && e.size === candidate.size && extOfName(e.name) === ext);
+    if (bySize) return { duplicate: true, reason: `same size (${candidate.size} bytes) and type (.${ext || 'none'})`, match: bySize.name };
+  }
+  return { duplicate: false, reason: '', match: null };
+}
+
+function extOfName(n) {
+  const m = String(n || '').trim().toLowerCase().match(/\.([a-z0-9]{1,8})$/);
+  return m ? m[1] : '';
+}
+
+/* ---------------- File names ---------------- */
+
+/** SharePoint-safe file name: strips " * : < > ? / \ | # % and control chars, trims dots/spaces, limits length. */
+export function safeFileName(name, fallback = 'file') {
+  let s = String(name || '').replace(/[\u0000-\u001f"*:<>?/\\|#%]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[.\s~]+|[.\s]+$/g, '').replace(/\s+(\.[a-z0-9]{1,6})$/i, '$1');
+  if (!s) s = fallback;
+  if (s.length > 180) {
+    const m = s.match(/(\.[a-z0-9]{1,6})$/i);
+    s = s.slice(0, 180 - (m ? m[1].length : 0)).trim() + (m ? m[1] : '');
+  }
+  return s;
+}
+
+/** "2026-11-26 - Re Inspection report 12 Main St.pdf" (date in America/New_York). */
+export function emailFileName(subject, dateIso, ext = 'pdf', timeZone = 'America/New_York') {
+  const d = new Date(dateIso || Date.now());
+  const ymd = Number.isNaN(d.getTime()) ? '' : new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  const subj = String(subject || '(no subject)').replace(/^((re|fw|fwd)\s*:\s*)+/i, (m) => m.replace(/:/g, '').trim() + ' ');
+  return safeFileName(`${ymd ? `${ymd} - ` : ''}Email - ${subj}`.slice(0, 170) + `.${ext}`);
+}
+
+/* ---------------- Wire / bank / SSN guard ---------------- */
+
+const SENSITIVE = [
+  /\b(aba|routing)\s*(no\.?|number|#)?\s*[:#]?\s*\d{9}\b/i,
+  /\b(account|acct)\s*(no\.?|number|#)\s*[:#]?\s*[\dx*-]{6,}/i,
+  /\bswift\s*(code)?\s*[:#]?\s*[a-z]{6}[a-z0-9]{2,5}\b/i,
+  /\biban\s*[:#]?\s*[a-z]{2}\d{2}[a-z0-9 ]{10,}/i,
+  /\b\d{3}-\d{2}-\d{4}\b/, // SSN pattern
+  /social security (no|number)/i,
+];
+
+/** True when text appears to contain actual bank/wire numbers (routing, account, SWIFT, IBAN) or an SSN.
+ * A wire-fraud disclaimer that merely mentions "wire instructions" does not trigger it. Such emails are never saved or shown. */
+export function containsSensitive(text) {
+  const t = String(text || '');
+  return SENSITIVE.some((re) => re.test(t));
+}
+
+export function isSensitiveAttachmentName(name) {
+  return /\bwire|bank (letter|info|instructions)|routing|\bssn\b|w-?9\b/i.test(String(name || ''));
+}
+
+/* ---------------- Matter details + deadlines (Case Milestones) ---------------- */
+
+export function dateOnly(iso, timeZone = 'America/New_York') {
+  if (!iso) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return String(iso); // already a calendar date (e.g. from PracticePanther)
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+
+/**
+ * Normalise a Case Milestones list item (fields by internal name) into the sidebar model.
+ * Optional future columns (Title Company, Lender, Mortgage Commitment date, Property Address, Other Attorney)
+ * are read when present; otherwise the UI marks them as "not in Case Milestones yet".
+ */
+export function milestoneToMatter(fields, extra = {}) {
+  const f = fields || {};
+  const title = String(f.Title || '');
+  const pm = parseMatterFolder(title) || { number: null, tokens: [], label: title };
+  const folderDesc = f.FolderLink?.Description || '';
+  const addrFromLink = (folderDesc.match(/—\s*(.+?)(\s*\(\$[\d,]+\))?$/) || [])[1] || '';
+  const pick = (...keys) => { for (const k of keys) if (f[k] != null && f[k] !== '') return f[k]; return null; };
+  return {
+    number: pm.number,
+    title,
+    tokens: pm.tokens,
+    caseType: f.CaseType || '',
+    client: f.ClientName || '',
+    address: pick(extra.addressField, 'PropertyAddress', 'Premises') || addrFromLink || '',
+    otherAttorney: pick(extra.otherAttorneyField, 'OtherAttorney', 'OpposingAttorney') || '',
+    otherAttorneyEmail: f.OpposingAttorneyEmail || '',
+    titleCompany: pick(extra.titleField, 'TitleCompany') || '',
+    lender: pick(extra.lenderField, 'Lender') || '',
+    folderUrl: f.FolderLink?.Url || '',
+    emails: {
+      client: [f.ClientEmail, f.ClientEmail2].filter(Boolean),
+      opposing: [f.OpposingAttorneyEmail].filter(Boolean),
+      realtor: [f['RealtorEmail_x0028_OurClients_x0']].filter(Boolean),
+    },
+    status: { ar: f.Completed || '', inspection: f.InsCompleted || '', deposit: f.Deposit || '', closing: f.Closing || '' },
+    dates: {
+      ar: f.Date || null,
+      inspection: f['Date_x002d_Inspection'] || null,
+      deposit: f['Date_x002d_Deposit'] || null,
+      mortgage: pick(extra.mortgageField, 'Date_x002d_MortgageCommitment', 'MortgageCommitment', 'Date_x002d_Mortgage') || null,
+      closing: f['Date_x002d_Closing'] || null,
+    },
+  };
+}
+
+const LABELS = { ar: 'Attorney Review ends', inspection: 'Inspection', deposit: 'Deposit due', mortgage: 'Mortgage commitment', closing: 'Closing' };
+
+/** Key dates list + next deadline. today = 'YYYY-MM-DD' (America/New_York). Completed items are not deadlines. */
+export function keyDates(m, today) {
+  const done = {
+    ar: /concluded|complete/i.test(m.status.ar) && !/not/i.test(m.status.ar),
+    inspection: /concluded|complete|waived/i.test(m.status.inspection) && !/not/i.test(m.status.inspection),
+    deposit: /tendered|received|paid/i.test(m.status.deposit) && !/not/i.test(m.status.deposit),
+    mortgage: false,
+    closing: /closed|complete/i.test(m.status.closing),
+  };
+  const rows = Object.keys(LABELS).map((k) => {
+    const d = dateOnly(m.dates[k]);
+    return { key: k, label: LABELS[k], date: d, done: !!done[k], overdue: !!(d && !done[k] && d < today) };
+  });
+  const upcoming = rows.filter((r) => r.date && !r.done && r.date >= today).sort((a, b) => a.date.localeCompare(b.date));
+  const overdue = rows.filter((r) => r.overdue).sort((a, b) => a.date.localeCompare(b.date));
+  return { rows, next: upcoming[0] || null, overdue };
+}
+
+export function daysBetween(fromYmd, toYmd) {
+  return Math.round((Date.parse(`${toYmd}T00:00:00Z`) - Date.parse(`${fromYmd}T00:00:00Z`)) / 86400000);
+}
+
+/* ---------------- Email → printable text ---------------- */
+
+/** Characters the standard Times-Roman PDF font (WinAnsi) can't encode are replaced. */
+export function winAnsiSafe(s) {
+  return String(s || '')
+    .replace(/[\u2018\u2019\u201a\u2032]/g, "'").replace(/[\u201c\u201d\u201e\u2033]/g, '"')
+    .replace(/[\u2013\u2014\u2212]/g, '-').replace(/\u2026/g, '...').replace(/[\u00a0\u2000-\u200b\u202f\u205f\u3000]/g, ' ')
+    .replace(/[\u200c-\u200f\u2028\u2029\ufeff]/g, '').replace(/\t/g, '    ').replace(/\r\n?/g, '\n')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[^\n\x20-\x7e\u00a1-\u00ff\u20ac\u2022\u2122]/g, '?');
+}
+
+/** Greedy word-wrap using a width function (pt). */
+export function wrapLines(text, maxWidth, widthOf) {
+  const out = [];
+  for (const para of String(text).split('\n')) {
+    if (!para.trim()) { out.push(''); continue; }
+    let line = '';
+    for (const word of para.split(/ +/)) {
+      const cand = line ? `${line} ${word}` : word;
+      if (widthOf(cand) <= maxWidth) { line = cand; continue; }
+      if (line) out.push(line);
+      if (widthOf(word) <= maxWidth) { line = word; continue; }
+      let chunk = '';
+      for (const ch of word) { if (widthOf(chunk + ch) > maxWidth) { out.push(chunk); chunk = ch; } else chunk += ch; }
+      line = chunk;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+/** Collapse quoted-reply noise a little and cap length so a PDF stays reasonable. */
+export function tidyBody(text, maxChars = 200000) {
+  return String(text || '').replace(/\n{4,}/g, '\n\n\n').slice(0, maxChars);
+}
+
+/* ---------------- PracticePanther merge (feature-flagged in config.pp.enabled) ---------------- */
+
+/**
+ * Overlay the token service's PracticePanther summary onto the Case Milestones matter.
+ * PP wins where it has a value (PP is the system of record and the calendar drives dates); Case Milestones
+ * fills the rest. Returns a new matter plus `sources` so the UI can say where each field came from.
+ * If pp is null (feature off, matter not found, service down) the Case Milestones matter is returned unchanged.
+ */
+export function mergePp(ms, pp) {
+  const base = ms || { number: pp?.number || null, title: pp?.name || '', tokens: [], caseType: '', client: '', address: '', otherAttorney: '', otherAttorneyEmail: '', titleCompany: '', lender: '', folderUrl: '', emails: {}, status: { ar: '', inspection: '', deposit: '', closing: '' }, dates: {} };
+  const sources = {};
+  if (!pp) return { ...base, sources };
+  const out = { ...base, status: { ...base.status }, dates: { ...base.dates }, emails: { ...(base.emails || {}) } };
+  const take = (key, ppVal, label = key) => { if (ppVal) { out[key] = ppVal; sources[label] = 'PracticePanther'; } else if (out[key]) sources[label] = 'Case Milestones'; };
+  take('client', pp.client);
+  take('address', pp.propertyAddress, 'address');
+  take('otherAttorney', pp.otherAttorney);
+  take('otherAttorneyEmail', pp.otherAttorneyEmail);
+  take('titleCompany', pp.titleCompany);
+  take('lender', pp.lender);
+  for (const k of ['ar', 'inspection', 'deposit', 'mortgage', 'closing']) {
+    if (pp.dates?.[k]) { out.dates[k] = pp.dates[k]; sources[`date:${k}`] = 'PracticePanther'; }
+    else if (base.dates?.[k]) sources[`date:${k}`] = 'Case Milestones';
+  }
+  const opp = [...(out.emails.opposing || []), pp.otherAttorneyEmail].filter(Boolean);
+  out.emails.opposing = [...new Set(opp.map((e) => e.toLowerCase()))];
+  out.ppParties = pp.parties || [];
+  return { ...out, sources };
+}
