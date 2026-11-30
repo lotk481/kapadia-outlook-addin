@@ -6,14 +6,18 @@ import { extractMatterNumbers } from './logic.js';
 const NAME_STOP = new Set(['and', 'from', 'to', 'the', 'llc', 'inc', 'corp', 'co', 'company', 'management', 'estate', 'of', 'trust',
   'seller', 'buyer', 'purchase', 'sale', 'properties', 'property', 'group', 'holdings', 'realty', 'development', 'investments', 'enterprises', 'mr', 'mrs', 'ms', 'jr', 'sr']);
 
-/** Parse a root matter folder name like "4772 - Dodeja, Amit & Sarker, Tumpa from E-O Suralik" or "KSG ... - 3789". */
+/** Parse a root matter folder name like "4772 - Dodeja, Amit & Sarker, Tumpa from E-O Suralik", "186 - Abkari ...", or "KSG ... - 3789".
+ * Accepts a leading or trailing 3–5 digit matter number; years 1900–2099 are ignored. */
 export function parseMatterFolder(name) {
   const s = String(name || '').trim();
-  const lead = s.match(/^#?(\d{4})\b/);
-  const trail = !lead && s.match(/(?:^|[^\d])(\d{4})\s*$/);
-  const number = lead ? lead[1] : trail ? trail[1] : null;
-  if (!number) return null;
-  const rest = s.replace(/^#?\d{4}\s*[-–—:]*\s*/, '').replace(/[-–—\s]*\d{4}\s*$/, '');
+  const lead = s.match(/^#?(\d{3,5})\b/);
+  const trail = !lead && s.match(/(?:^|[^\d])(\d{3,5})\s*$/);
+  const raw = lead ? lead[1] : trail ? trail[1] : null;
+  if (!raw) return null;
+  const n = Number(raw);
+  if (n >= 1900 && n <= 2099) return null;
+  const number = raw;
+  const rest = s.replace(/^#?\d{3,5}\s*[-–—:]*\s*/, '').replace(/[-–—\s]*\d{3,5}\s*$/, '');
   const tokens = [...new Set(rest.toLowerCase().split(/[^a-z0-9'-]+/).map((t) => t.replace(/^['-]+|['-]+$/g, ''))
     .filter((t) => t.length >= 4 && !NAME_STOP.has(t) && !/^\d+$/.test(t)))];
   return { number, name: s, label: rest, tokens };
@@ -254,6 +258,86 @@ export function milestoneToMatter(fields, extra = {}) {
       closing: f['Date_x002d_Closing'] || null,
     },
   };
+}
+
+
+const pickField = (f, keys) => { for (const k of keys) if (f[k] != null && f[k] !== '') return f[k]; return null; };
+const asUrl = (v) => (v && typeof v === 'object' ? (v.Url || v.url || '') : (typeof v === 'string' ? v : '')) || '';
+
+/**
+ * Normalize a non-RE tracking-list row (Wills and Trust List, Lease and Corporate List,
+ * Litigation Matters, Quitclaim Tracker, Probate List) into the sidebar model.
+ * Unknown but useful columns are returned in `extra` as { label, value } for the UI.
+ */
+export function genericListToMatter(fields) {
+  const f = fields || {};
+  const title = String(f.Title || f.LinkTitle || '');
+  const pm = parseMatterFolder(title) || { number: pickField(f, ['Matter_x0023_', 'MatterNumber', 'MatterNo']) || null, tokens: [], label: title };
+  const folder = f.FolderLink || f.Folder || f.Folder_x0020_Link || f.FolderLink0;
+  const boolish = (v) => (v === true ? 'Yes' : v === false ? 'No' : v);
+  const dates = {
+    intro: pickField(f, ['Date']) || null,
+    intake: pickField(f, ['DateIntakeReceived']) || null,
+    retainerPaid: pickField(f, ['Retainer_x0020_Paid']) || null,
+    signing: pickField(f, ['Date_x0020__x002d__x0020_Signing']) || null,
+    commencement: pickField(f, ['Date_x0020__x002d__x0020_Commenc']) || null,
+    expiration: pickField(f, ['Date_x0020__x002d__x0020_Expirat']) || null,
+    closing: pickField(f, ['Date_x0020__x002d__x0020_Closing', 'Date_x002d_Closing']) || null,
+    opened: pickField(f, ['Opened']) || null,
+    filed: pickField(f, ['FiledDate']) || null,
+    court: pickField(f, ['NextCourtDate']) || null,
+    issuance: pickField(f, ['Issuance_x0020_Date_x0020_to_x00']) || null,
+  };
+  const extra = [];
+  const push = (label, value) => { if (value != null && value !== '') extra.push({ label, value: typeof value === 'boolean' ? boolish(value) : value }); };
+  push('Court', pickField(f, ['Court']));
+  push('Docket', pickField(f, ['DocketNo_x002e_', 'DocketNo', 'Docket']));
+  push('Notes', pickField(f, ['Notes']));
+  push('Retainer signed', boolish(pickField(f, ['Retainer_x0020_Signed'])));
+  push('Retainer paid', pickField(f, ['Retainer_x0020_Paid']));
+  push('Payment notes', pickField(f, ['Payment_x0020_Notes']));
+  push('Drafted', boolish(pickField(f, ['Drafted'])));
+  push('Sent', boolish(pickField(f, ['Sent'])));
+  push('Payment received', boolish(pickField(f, ['Payment_x0020_Received'])));
+  push('Deed received', boolish(pickField(f, ['Deed_x0020_Received', 'Received'])));
+  return {
+    number: pm.number ? String(pm.number) : null,
+    title,
+    tokens: pm.tokens,
+    caseType: pickField(f, ['TestamentaryPlan', 'CaseType', 'Category', 'MatterType']) || '',
+    client: pickField(f, ['ClientNames', 'ClientName', 'Client']) || '',
+    address: pickField(f, ['PropertyAddress', 'Premises', 'Address']) || '',
+    otherAttorney: pickField(f, ['OtherAttorney', 'OpposingAttorney']) || '',
+    otherAttorneyEmail: pickField(f, ['OpposingAttorneyEmail', 'Opposing_x0020_Attorney_x0020_Em']) || '',
+    titleCompany: '',
+    lender: '',
+    folderUrl: asUrl(folder),
+    emails: {
+      client: [f.ClientEmail, f.ClientEmail2].filter(Boolean),
+      opposing: [pickField(f, ['OpposingAttorneyEmail', 'Opposing_x0020_Attorney_x0020_Em'])].filter(Boolean),
+      realtor: [],
+    },
+    status: { ar: '', inspection: '', deposit: '', closing: '', list: pickField(f, ['Status']) || '' },
+    dates,
+    notes: pickField(f, ['Notes']) || '',
+    extra,
+    listKind: 'generic',
+  };
+}
+
+export const GENERIC_DATE_LABELS = {
+  intro: 'Intro date', intake: 'Intake received', retainerPaid: 'Retainer paid',
+  signing: 'Signing', commencement: 'Commencement', expiration: 'Expiration',
+  closing: 'Closing', opened: 'Opened', filed: 'Filed', court: 'Next court date', issuance: 'Issued to county',
+};
+
+/** Dispatch a tracking-list row to the RE Case Milestones mapper or the generic mapper. */
+export function listRowToMatter(fields, { kind = 'generic', extra = {} } = {}) {
+  if (kind === 'milestones') {
+    const m = milestoneToMatter(fields, extra);
+    return { ...m, listKind: 'milestones' };
+  }
+  return genericListToMatter(fields);
 }
 
 const LABELS = { ar: 'Attorney Review ends', inspection: 'Inspection', deposit: 'Deposit due', mortgage: 'Mortgage commitment', closing: 'Closing' };

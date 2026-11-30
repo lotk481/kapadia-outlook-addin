@@ -2,13 +2,20 @@
 export const ATTACHABLE_EXT = ['pdf', 'doc', 'docx'];
 export const MAX_ATTACH_BYTES = 25 * 1024 * 1024; // keep under Exchange's per-message limit
 
-/** Matter-number candidates from a subject/body: 4-digit numbers, skipping years 1900-2099. */
+/** Matter-number candidates from a subject/body: 3–5 digit numbers, skipping years 1900-2099 and street/unit numbers. */
 export function extractMatterNumbers(text) {
   if (!text) return [];
   const out = [];
-  for (const m of String(text).matchAll(/(?<![\d$.,])(\d{4})(?![\d,]|\.\d)/g)) {
+  const s = String(text);
+  for (const m of s.matchAll(/(?<![\d$.,])(\d{3,5})(?![\d,]|\.\d)/g)) {
     const n = Number(m[1]);
     if (n >= 1900 && n <= 2099) continue;
+    const after = s.slice(m.index + m[1].length, m.index + m[1].length + 48);
+    // "500 Central Ave" / "Unit 610" are addresses, not matter numbers.
+    if (/^\s+(?:[nsew]\.?\s+)?[a-z0-9][a-z0-9'.-]*(?:\s+[a-z][a-z'.-]*){0,3}?\s+(?:street|st|avenue|ave|av|road|rd|drive|dr|lane|ln|place|pl|court|ct|boulevard|blvd|terrace|ter|way|circle|cir|parkway|pkwy|highway|hwy|square|sq|trail|trl|plaza)\b/i.test(after)) continue;
+    if (/^\s*(?:unit|apt|apartment|suite|ste\.?)\b/i.test(after)) continue;
+    const before = s.slice(Math.max(0, m.index - 12), m.index);
+    if (/(?:unit|apt|apartment|suite|ste\.?)\s*$/i.test(before)) continue;
     if (!out.includes(m[1])) out.push(m[1]);
   }
   return out;
@@ -63,11 +70,11 @@ export function familyKey(name, folder = '') {
 }
 
 /** Map a Graph driveItem to the row model the UI uses. */
-export function mapDriveItem(item, driveId) {
+export function mapDriveItem(item, driveId, site = null) {
   const parent = item.parentReference || {};
   const path = (parent.path || '').replace(/^.*root:/, '') || '/';
   const isFolder = !!item.folder;
-  return {
+  const row = {
     id: item.id,
     driveId: parent.driveId || driveId,
     parentId: parent.id || '',
@@ -81,6 +88,11 @@ export function mapDriveItem(item, driveId) {
     isFile: !!item.file,
     tag: isFolder ? 'Folder' : classify(item.name || ''),
   };
+  if (site) {
+    row.siteKey = site.key || '';
+    row.siteLabel = site.label || '';
+  }
+  return row;
 }
 
 /** Newest first; ties by name. Invalid/missing dates sort last. */
@@ -100,9 +112,19 @@ export function markLatest(items) {
   return items.map((it) => ({ ...it, isLatest: best.get(familyKey(it.name, it.folderPath)) === it, familyCount: items.filter((o) => familyKey(o.name, o.folderPath) === familyKey(it.name, it.folderPath)).length }));
 }
 
+/** Unique across drives: item ids are not unique across SharePoint libraries. */
+export function itemKey(item) {
+  return `${item?.driveId || ''}:${item?.id || ''}`;
+}
+
 export function dedupeById(items) {
   const seen = new Set();
-  return items.filter((i) => (seen.has(i.id) ? false : (seen.add(i.id), true)));
+  return items.filter((i) => {
+    const k = itemKey(i);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 export function humanSize(n) {
@@ -165,7 +187,7 @@ export function isSelectable(item) {
 
 /** Breadcrumb stack: each entry is { id, name, driveId }. Empty stack = search results. */
 export function enterFolder(crumbs, folder) {
-  return [...crumbs, { id: folder.id, name: folder.name, driveId: folder.driveId }];
+  return [...crumbs, { id: folder.id, name: folder.name, driveId: folder.driveId, siteKey: folder.siteKey, siteLabel: folder.siteLabel }];
 }
 
 export function goBack(crumbs) {

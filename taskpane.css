@@ -31,3 +31,4 @@ li.row.old { opacity:.8; }
 li.row.folder { cursor:pointer; }
 .name-btn { font-weight:600; text-align:left; word-break:break-word; }
 .badge.folder { background:#fff4ce; color:#7a5c00; }
+.badge.site { background:#eef4fb; color:#0f6cbd; }

@@ -5,8 +5,9 @@ import { createGraph } from './graph.js';
 import { createPpClient } from './pp.js';
 import { humanSize } from './logic.js';
 import {
-  rankMatters, autoPick, milestoneToMatter, mergePp, keyDates, dateOnly, daysBetween, suggestSubfolder, STANDARD_SUBFOLDERS,
+  rankMatters, autoPick, listRowToMatter, mergePp, keyDates, dateOnly, daysBetween, suggestSubfolder, STANDARD_SUBFOLDERS,
   findExistingSubfolder, emailFileName, containsSensitive, isSensitiveAttachmentName, isBlockedFolderName, safeFileName,
+  GENERIC_DATE_LABELS,
 } from './matter.js';
 import { emailToPdf } from './emailpdf.js';
 import { fileToMatter } from './fileflow.js';
@@ -57,17 +58,27 @@ async function readEmail() {
   };
 }
 
-/** Matter folders (SharePoint) merged with Case Milestones rows by matter number. */
+/** Matter folders across every configured site, merged with that site's tracking list (Case Milestones on Real Estate). */
 async function loadMatters() {
-  const [folders, rows] = await Promise.all([
+  const [folders, tracking] = await Promise.all([
     graph.listMatterFolders(),
-    graph.readList(cfg.milestonesList || 'Case Milestones').catch((e) => { console.warn('Case Milestones unavailable', e); return []; }),
+    graph.readTrackingLists().catch((e) => { console.warn('Tracking lists unavailable', e); return {}; }),
   ]);
-  const ms = new Map();
-  for (const r of rows) { const m = milestoneToMatter(r, cfg.milestoneExtraFields || {}); if (m.number && !ms.has(m.number)) ms.set(m.number, m); }
   return folders.map((f) => {
-    const m = ms.get(f.number);
-    return { ...f, milestone: m || null, address: m?.address || '', emails: m?.emails || {}, tokens: [...new Set([...(f.tokens || []), ...(m?.tokens || [])])] };
+    const pack = tracking[f.siteKey] || {};
+    let m = null;
+    for (const r of pack.items || []) {
+      const row = listRowToMatter(r, { kind: pack.kind || f.trackingKind || 'generic', extra: cfg.milestoneExtraFields || {} });
+      if (row.number && row.number === f.number) { m = row; break; }
+    }
+    return {
+      ...f,
+      uid: `${f.driveId}:${f.id}`,
+      milestone: m || null,
+      address: m?.address || '',
+      emails: m?.emails || {},
+      tokens: [...new Set([...(f.tokens || []), ...(m?.tokens || [])])],
+    };
   });
 }
 
@@ -78,22 +89,22 @@ function fillMatterSelect(filter = '') {
   const opts = [];
   if (!q) {
     opts.push(el('option', { value: '', textContent: state.ranked.length ? '— suggested matters —' : '— pick a matter —', disabled: true }));
-    state.ranked.slice(0, 8).forEach((r) => opts.push(el('option', { value: r.matter.id, textContent: `${r.matter.name}  (${r.reasons[0]})` })));
+    state.ranked.slice(0, 8).forEach((r) => opts.push(el('option', { value: r.matter.uid || r.matter.id, textContent: `${r.matter.name}${r.matter.siteLabel ? `  · ${r.matter.siteLabel}` : ''}  (${r.reasons[0]})` })));
     opts.push(el('option', { value: '', textContent: '— all matters (newest first) —', disabled: true }));
   }
   const all = [...state.matters].sort((a, b) => Number(b.number) - Number(a.number))
-    .filter((m) => !q || m.name.toLowerCase().includes(q) || (m.address || '').toLowerCase().includes(q))
+    .filter((m) => !q || m.name.toLowerCase().includes(q) || (m.address || '').toLowerCase().includes(q) || (m.siteLabel || '').toLowerCase().includes(q))
     .filter((m) => q || !rankedIds.has(m.id));
-  all.slice(0, 400).forEach((m) => opts.push(el('option', { value: m.id, textContent: m.name })));
+  all.slice(0, 400).forEach((m) => opts.push(el('option', { value: m.uid || m.id, textContent: m.siteLabel ? `${m.name}  · ${m.siteLabel}` : m.name })));
   sel.append(...opts);
-  if (state.current && [...sel.options].some((o) => o.value === state.current.id)) sel.value = state.current.id;
+  if (state.current && [...sel.options].some((o) => o.value === (state.current.uid || state.current.id))) sel.value = state.current.uid || state.current.id;
   else sel.selectedIndex = -1;
 }
 
 function selectMatter(id) {
-  state.current = state.matters.find((m) => m.id === id) || null;
-  if (state.current) $('matterSel').value = state.current.id;
-  const r = state.ranked.find((x) => x.matter.id === id);
+  state.current = state.matters.find((m) => (m.uid || m.id) === id || m.id === id) || null;
+  if (state.current) $('matterSel').value = state.current.uid || state.current.id;
+  const r = state.ranked.find((x) => (x.matter.uid || x.matter.id) === id || x.matter.id === id);
   $('why').textContent = r ? `Matched by ${r.reasons.join('; ')}` : state.current ? 'Picked manually' : '';
   renderDetails();
   if (!$('paneFile').hidden) loadSubfolders();
@@ -122,11 +133,46 @@ async function renderDetails() {
 function drawDetails(m, pp) {
   const box = $('details'); box.replaceChildren();
   if (!m) { box.append(el('p', { className: 'meta', textContent: 'No matter detected. Pick one above.' })); return; }
+  const isRe = (m.siteKey === 'realestate' || m.trackingKind === 'milestones' || m.milestone?.listKind === 'milestones');
   const ms = (m.milestone || pp.summary) ? mergePp(m.milestone, pp.summary) : null;
   const card = el('div', { className: 'card' }, el('h2', { textContent: m.name }));
+  if (m.siteLabel) card.append(el('p', { className: 'meta', textContent: `Site: ${m.siteLabel}` }));
   if (m.webUrl) card.append(el('a', { href: m.webUrl, target: '_blank', rel: 'noopener', textContent: 'Open SharePoint folder' }));
   box.append(card);
-  if (pp.reason && pp.reason !== 'disabled') box.append(el('p', { className: 'meta', textContent: `${pp.reason} Showing Case Milestones only.` }));
+  if (pp.reason && pp.reason !== 'disabled') box.append(el('p', { className: 'meta', textContent: `${pp.reason} Showing the SharePoint list only.` }));
+
+  if (!isRe) {
+    if (!ms) {
+      box.append(el('p', { className: 'meta', textContent: m.siteLabel
+        ? `This matter is on the ${m.siteLabel} site. No tracking-list row was found, so only the folder is shown.`
+        : 'No tracking-list row was found, so only the folder is shown.' }));
+      return;
+    }
+    const dl = el('dl', { className: 'kv' });
+    kv(dl, 'Type', ms.caseType);
+    kv(dl, 'Client', ms.client);
+    kv(dl, 'Property', ms.address);
+    kv(dl, 'Other attorney', (ms.otherAttorney || ms.otherAttorneyEmail) && `${ms.otherAttorney || ms.otherAttorneyEmail}${ms.otherAttorney && ms.otherAttorneyEmail ? ` <${ms.otherAttorneyEmail}>` : ''}`);
+    kv(dl, 'Status', ms.status?.list);
+    kv(dl, 'Notes', ms.notes);
+    for (const x of ms.extra || []) kv(dl, x.label, x.value);
+    card.append(dl);
+    const dateRows = Object.entries(GENERIC_DATE_LABELS).map(([key, label]) => ({ key, label, date: dateOnly(ms.dates?.[key]) })).filter((r) => r.date);
+    if (dateRows.length) {
+      const tbl = el('table', { className: 'dates' });
+      for (const r of dateRows) {
+        const tr = el('tr');
+        tr.append(el('td', { textContent: r.label }));
+        tr.append(el('td', { textContent: fmtYmd(r.date) }));
+        tbl.append(tr);
+      }
+      box.append(el('div', { className: 'card' }, tbl));
+    }
+    const listName = m.trackingList || 'SharePoint list';
+    box.append(el('p', { className: 'meta', textContent: `Source: ${m.siteLabel || 'SharePoint'} · ${listName} (read-only). Dates in Eastern time.` }));
+    return;
+  }
+
   if (!ms) { box.append(el('p', { className: 'meta', textContent: 'This matter is not in the Case Milestones list, so no dates or parties are available here yet.' })); return; }
   const missing = pp.summary ? 'not recorded in PracticePanther' : 'not in Case Milestones yet (PracticePanther not connected)';
   const src = (k) => (ms.sources?.[k] ? ` (${ms.sources[k] === 'PracticePanther' ? 'PP' : 'CM'})` : '');
@@ -262,7 +308,7 @@ async function refreshForItem() {
     state.ranked = rankMatters(state.email, state.matters);
     const pick = autoPick(state.ranked);
     fillMatterSelect();
-    selectMatter(pick ? pick.matter.id : null);
+    selectMatter(pick ? (pick.matter.uid || pick.matter.id) : null);
     if (!state.sensitive) setStatus(pick ? '' : state.ranked.length ? 'Several possible matters — pick one.' : 'No matter detected — pick one.');
   } catch (e) { setStatus(e.message, 'error'); }
 }

@@ -51,6 +51,7 @@ function renderCrumbs() {
 
 function folderMeta(it) {
   const bits = [];
+  if (it.siteLabel) bits.push(it.siteLabel);
   if (typeof it.childCount === 'number' && it.childCount > 0) bits.push(`${it.childCount} item${it.childCount === 1 ? '' : 's'}`);
   if (it.folderPath && it.folderPath !== '/') bits.push(it.folderPath);
   return bits.join(' · ');
@@ -80,6 +81,7 @@ function render() {
     }
     const badges = document.createElement('div');
     const mk = (t, c) => { const s = document.createElement('span'); s.className = `badge ${c || ''}`; s.textContent = t; badges.append(s); };
+    if (it.siteLabel) mk(it.siteLabel, 'site');
     if (it.isFolder) mk('Folder', 'folder');
     else {
       if (it.isLatest && it.familyCount > 1) mk('Latest', 'latest');
@@ -87,7 +89,7 @@ function render() {
       if (state.attachedNames.has(it.name.toLowerCase())) mk('Already attached', 'attached');
     }
     const meta = document.createElement('div'); meta.className = 'meta';
-    meta.textContent = it.isFolder ? folderMeta(it) : `${fmtDate(it.modified)} · ${humanSize(it.size)} · ${it.folderPath}`;
+    meta.textContent = it.isFolder ? folderMeta(it) : `${fmtDate(it.modified)} · ${humanSize(it.size)} · ${it.folderPath}${it.siteLabel ? ` · ${it.siteLabel}` : ''}`;
     info.append(name, badges, meta);
     const act = document.createElement('div'); act.className = 'actions';
     if (!it.isFolder) {
