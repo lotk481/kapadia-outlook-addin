@@ -1,6 +1,6 @@
-import { parseQuery, folderMatchesMatter, mapDriveItem, dedupeById, presentItems, escapeSearchTerm, toBase64 } from './logic.js';
-import { parseMatterFolder, isBlockedFolderName, findExistingSubfolder } from './matter.js';
-import { configuredSites, isSkippedSite, siteFromWebUrl, FIRM_HOSTNAME } from './sites.js';
+import { parseQuery, folderMatchesMatter, mapDriveItem, dedupeById, presentItems, escapeSearchTerm, toBase64 } from './logic.js?v=1.3.2';
+import { parseMatterFolder, isBlockedFolderName, findExistingSubfolder } from './matter.js?v=1.3.2';
+import { configuredSites, isSkippedSite, siteFromWebUrl, FIRM_HOSTNAME } from './sites.js?v=1.3.2';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SELECT = '$select=id,name,size,webUrl,lastModifiedDateTime,createdDateTime,file,folder,parentReference';

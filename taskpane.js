@@ -1,6 +1,6 @@
-import { extractMatterNumbers, humanSize, fmtDate, MAX_ATTACH_BYTES, isSelectable, enterFolder, goBack, jumpToCrumb, currentFolder, statusCounts } from './logic.js';
-import { createAuth } from './auth.js';
-import { createGraph } from './graph.js';
+import { extractMatterNumbers, humanSize, fmtDate, MAX_ATTACH_BYTES, isSelectable, enterFolder, goBack, jumpToCrumb, currentFolder, statusCounts } from './logic.js?v=1.3.2';
+import { createAuth } from './auth.js?v=1.3.2';
+import { createGraph } from './graph.js?v=1.3.2';
 
 /* global Office */
 const cfg = window.ADDIN_CONFIG;

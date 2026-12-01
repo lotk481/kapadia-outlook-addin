@@ -1,16 +1,16 @@
 // Read-mode task pane: Matter sidebar + File to Matter. Reads the open email through Office.js only
 // (no Mail.Read scope, and nothing here changes the message's read/unread state).
-import { createAuth } from './auth.js';
-import { createGraph } from './graph.js';
-import { createPpClient } from './pp.js';
-import { humanSize } from './logic.js';
+import { createAuth } from './auth.js?v=1.3.2';
+import { createGraph } from './graph.js?v=1.3.2';
+import { createPpClient } from './pp.js?v=1.3.2';
+import { humanSize } from './logic.js?v=1.3.2';
 import {
   rankMatters, autoPick, listRowToMatter, mergePp, keyDates, dateOnly, daysBetween, suggestSubfolder, STANDARD_SUBFOLDERS,
   findExistingSubfolder, emailFileName, containsSensitive, isSensitiveAttachmentName, isBlockedFolderName, safeFileName,
   GENERIC_DATE_LABELS, isEstateProbateSite, telHref,
-} from './matter.js';
-import { emailToPdf } from './emailpdf.js';
-import { fileToMatter } from './fileflow.js';
+} from './matter.js?v=1.3.2';
+import { emailToPdf } from './emailpdf.js?v=1.3.2';
+import { fileToMatter } from './fileflow.js?v=1.3.2';
 
 /* global Office, PDFLib */
 const cfg = window.ADDIN_CONFIG;
@@ -117,13 +117,16 @@ function kv(dl, label, value, placeholderNote) {
   dl.append(value ? el('dd', { textContent: value }) : el('dd', { className: 'ph', textContent: placeholderNote || 'not recorded' }));
 }
 
-/** Client Phone row: tel: link when the number is usable; omitted when blank or invalid. */
+/** Client Phone row: tel: link when the number is usable; "not on file" when blank or invalid. */
 function kvTel(dl, label, phone) {
   const href = telHref(phone);
-  if (!href) return;
+  dl.append(el('dt', { textContent: label }));
+  if (!href) {
+    dl.append(el('dd', { className: 'ph', textContent: 'not on file' }));
+    return;
+  }
   const dd = el('dd');
   dd.append(el('a', { href, textContent: String(phone).trim() }));
-  dl.append(el('dt', { textContent: label }));
   dl.append(dd);
 }
 
@@ -374,6 +377,8 @@ async function refreshForItem() {
 
 Office.onReady(async (info) => {
   if (info.host !== Office.HostType.Outlook) return;
+  const sub = document.querySelector('header .sub');
+  if (sub) sub.textContent = 'SharePoint · all matter sites · v1.3.2';
   const auth = createAuth(cfg);
   graph = createGraph({ getToken: auth.getToken, config: cfg, storage: sessionStorage });
   ppClient = createPpClient({ getToken: () => auth.getToken(), config: cfg });

@@ -1,5 +1,5 @@
 // Pure helpers for the read-mode features (File to Matter + Matter sidebar). No DOM, no Office, no network.
-import { extractMatterNumbers } from './logic.js';
+import { extractMatterNumbers } from './logic.js?v=1.3.2';
 
 /* ---------------- Matter folders ---------------- */
 
