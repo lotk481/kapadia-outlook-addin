@@ -238,6 +238,7 @@ export function milestoneToMatter(fields, extra = {}) {
     tokens: pm.tokens,
     caseType: f.CaseType || '',
     client: f.ClientName || '',
+    clientPhone: pick('ClientPhone', 'Client_x0020_Phone', 'ClientPhoneNumber') || '',
     address: pick(extra.addressField, 'PropertyAddress', 'Premises') || addrFromLink || '',
     otherAttorney: pick(extra.otherAttorneyField, 'OtherAttorney', 'OpposingAttorney') || '',
     otherAttorneyEmail: f.OpposingAttorneyEmail || '',
@@ -260,6 +261,19 @@ export function milestoneToMatter(fields, extra = {}) {
   };
 }
 
+
+
+/** Build a tel: href from a list phone value. Empty, SSNs, and non-phone strings return ''. */
+export function telHref(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  if (/^\d{3}-\d{2}-\d{4}$/.test(s)) return ''; // SSN, not a phone
+  if (!/^[+()0-9.\-\s#extEXT,/]+$/.test(s)) return '';
+  const digits = s.replace(/[^\d+]/g, '');
+  const just = digits.replace(/^\+/, '');
+  if (just.length < 10 || just.length > 15) return '';
+  return 'tel:' + (digits.startsWith('+') ? '+' + just : just);
+}
 
 const pickField = (f, keys) => { for (const k of keys) if (f[k] != null && f[k] !== '') return f[k]; return null; };
 const asUrl = (v) => (v && typeof v === 'object' ? (v.Url || v.url || '') : (typeof v === 'string' ? v : '')) || '';
@@ -305,7 +319,8 @@ export function genericListToMatter(fields) {
     title,
     tokens: pm.tokens,
     caseType: pickField(f, ['TestamentaryPlan', 'CaseType', 'Category', 'MatterType']) || '',
-    client: pickField(f, ['ClientNames', 'ClientName', 'Client']) || '',
+    client: pickField(f, ['ClientNames', 'ClientName', 'Client']) || (pm.label || title) || '',
+    clientPhone: pickField(f, ['ClientPhone', 'Client_x0020_Phone', 'ClientPhoneNumber']) || '',
     address: pickField(f, ['PropertyAddress', 'Premises', 'Address']) || '',
     otherAttorney: pickField(f, ['OtherAttorney', 'OpposingAttorney']) || '',
     otherAttorneyEmail: pickField(f, ['OpposingAttorneyEmail', 'Opposing_x0020_Attorney_x0020_Em']) || '',
@@ -313,10 +328,11 @@ export function genericListToMatter(fields) {
     lender: '',
     folderUrl: asUrl(folder),
     emails: {
-      client: [f.ClientEmail, f.ClientEmail2].filter(Boolean),
+      client: [...new Set([f.ClientEmail, f.ClientEmail2, ...splitEmails(f.ClientEmails)].filter(Boolean))],
       opposing: [pickField(f, ['OpposingAttorneyEmail', 'Opposing_x0020_Attorney_x0020_Em'])].filter(Boolean),
       realtor: [],
     },
+    ...partiesFrom(f),
     status: { ar: '', inspection: '', deposit: '', closing: '', list: pickField(f, ['Status']) || '' },
     dates,
     notes: pickField(f, ['Notes']) || '',
@@ -325,11 +341,98 @@ export function genericListToMatter(fields) {
   };
 }
 
+/* ---------------- Clients, contacts and last client email (Litigation Matters and any list with these columns) ---------------- */
+
+const EMAIL_RE = /[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+
+/** Split a ClientEmails cell ("a@x.com; b@y.com" or comma/newline separated) into unique lower-case addresses. */
+export function splitEmails(text) {
+  const out = [];
+  for (const part of String(text || '').split(/[;,\s]+/)) {
+    const m = part.match(EMAIL_RE);
+    if (m && !out.includes(m[0].toLowerCase())) out.push(m[0].toLowerCase());
+  }
+  return out;
+}
+
+/**
+ * Parse a Clients / Contacts multi-line text cell. One person per line, either
+ *   "Role: Name <email> (phone)"   e.g. "Opposing counsel: Skylar Abbott <sabbott@cqclaw.com> (973-555-0100)"
+ *   "Role | Name | email | phone"
+ *   "Name <email>"  /  "email"
+ * Lines that look like SSNs or bank/wire numbers are dropped (never shown).
+ */
+export function parseContactLines(text, { defaultRole = '' } = {}) {
+  const out = [];
+  for (const raw of String(text || '').replace(/<br\s*\/?>/gi, '\n').split(/\r?\n/)) {
+    const line = raw.replace(/<[^>@]*>/g, (t) => (EMAIL_RE.test(t) ? t : '')).trim();
+    if (!line || containsSensitive(line)) continue;
+    let role = defaultRole, name = '', email = '', phone = '';
+    if (line.includes('|')) {
+      const parts = line.split('|').map((x) => x.trim());
+      const em = parts.findIndex((x) => EMAIL_RE.test(x));
+      if (parts.length >= 3) { [role, name] = [parts[0] || defaultRole, parts[1] || '']; }
+      else { name = parts[0] || ''; }
+      email = em >= 0 ? parts[em].match(EMAIL_RE)[0] : '';
+      phone = parts.slice(2).find((x) => !EMAIL_RE.test(x) && /\d{3}.*\d{4}/.test(x)) || '';
+    } else {
+      let rest = line;
+      const rm = rest.match(/^([^:<@]{2,40}):\s*(.+)$/);
+      if (rm) { role = rm[1].trim(); rest = rm[2]; }
+      const em = rest.match(EMAIL_RE);
+      if (em) email = em[0];
+      const ph = rest.match(/\(([^)]*\d{3}[^)]*\d{4}[^)]*)\)/) || rest.match(/()(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4})(?!.*@)/);
+      if (ph) phone = (ph[1] || ph[2] || '').trim();
+      name = rest.replace(/<[^>]*>/g, '').replace(EMAIL_RE, '').replace(/\([^)]*\)/g, '').replace(ph?.[2] || '\u0000', '').replace(/[,;\s]+$/, '').replace(/^\s*[,;]\s*/, '').trim();
+    }
+    if (!name && !email) continue;
+    out.push({ role, name: name || email, email: email.toLowerCase(), phone });
+  }
+  return out;
+}
+
+const OUTLOOK_LINK = /^https:\/\/(outlook\.office365\.com|outlook\.office\.com|outlook\.cloud\.microsoft)\//i;
+
+/** Last-client-email columns written by the "BOT - Litigation Last Client Email" flows. Only Outlook web links are accepted. */
+export function lastClientEmailFrom(f) {
+  const link = f.LastClientEmailLink;
+  const url = typeof link === 'object' && link ? (link.Url || link.url || '') : (typeof link === 'string' ? link : '');
+  const date = f.LastClientEmailDate || null;
+  const subject = f.LastClientEmailSubject || (typeof link === 'object' && link ? link.Description : '') || '';
+  if (!url && !date && !subject) return null;
+  return {
+    url: OUTLOOK_LINK.test(url) ? url : '',
+    date,
+    subject,
+    to: f.LastClientEmailTo || '',
+    mailbox: f.LastClientEmailMailbox || '',
+  };
+}
+
+/** clients / contacts / lastClientEmail for the sidebar. Clients listed only in ClientEmails are added as email-only entries. */
+export function partiesFrom(f) {
+  const clients = parseContactLines(f.Clients, { defaultRole: 'Client' });
+  for (const e of [...splitEmails(f.ClientEmails), ...[f.ClientEmail, f.ClientEmail2].filter(Boolean).map((x) => String(x).toLowerCase())]) {
+    if (!clients.some((c) => c.email === e)) clients.push({ role: 'Client', name: e, email: e, phone: '' });
+  }
+  return { clients, contacts: parseContactLines(f.Contacts), lastClientEmail: lastClientEmailFrom(f) };
+}
+
 export const GENERIC_DATE_LABELS = {
   intro: 'Intro date', intake: 'Intake received', retainerPaid: 'Retainer paid',
   signing: 'Signing', commencement: 'Commencement', expiration: 'Expiration',
   closing: 'Closing', opened: 'Opened', filed: 'Filed', court: 'Next court date', issuance: 'Issued to county',
 };
+
+
+/** True only for the Estate & Probate site (/sites/EstateProbate). Not the separate Probate site. */
+export function isEstateProbateSite(matterOrKey) {
+  if (matterOrKey == null) return false;
+  if (typeof matterOrKey === 'string') return matterOrKey === 'estate';
+  const key = matterOrKey.siteKey || '';
+  const path = matterOrKey.sitePath || matterOrKey.path || '';
+  return key === 'estate' || /\/sites\/EstateProbate\/?$/i.test(path);
+}
 
 /** Dispatch a tracking-list row to the RE Case Milestones mapper or the generic mapper. */
 export function listRowToMatter(fields, { kind = 'generic', extra = {} } = {}) {
@@ -410,12 +513,13 @@ export function tidyBody(text, maxChars = 200000) {
  * If pp is null (feature off, matter not found, service down) the Case Milestones matter is returned unchanged.
  */
 export function mergePp(ms, pp) {
-  const base = ms || { number: pp?.number || null, title: pp?.name || '', tokens: [], caseType: '', client: '', address: '', otherAttorney: '', otherAttorneyEmail: '', titleCompany: '', lender: '', folderUrl: '', emails: {}, status: { ar: '', inspection: '', deposit: '', closing: '' }, dates: {} };
+  const base = ms || { number: pp?.number || null, title: pp?.name || '', tokens: [], caseType: '', client: '', clientPhone: '', address: '', otherAttorney: '', otherAttorneyEmail: '', titleCompany: '', lender: '', folderUrl: '', emails: {}, status: { ar: '', inspection: '', deposit: '', closing: '' }, dates: {} };
   const sources = {};
   if (!pp) return { ...base, sources };
   const out = { ...base, status: { ...base.status }, dates: { ...base.dates }, emails: { ...(base.emails || {}) } };
   const take = (key, ppVal, label = key) => { if (ppVal) { out[key] = ppVal; sources[label] = 'PracticePanther'; } else if (out[key]) sources[label] = 'Case Milestones'; };
   take('client', pp.client);
+  take('clientPhone', pp.clientPhone);
   take('address', pp.propertyAddress, 'address');
   take('otherAttorney', pp.otherAttorney);
   take('otherAttorneyEmail', pp.otherAttorneyEmail);

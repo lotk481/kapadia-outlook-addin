@@ -7,7 +7,7 @@ import { humanSize } from './logic.js';
 import {
   rankMatters, autoPick, listRowToMatter, mergePp, keyDates, dateOnly, daysBetween, suggestSubfolder, STANDARD_SUBFOLDERS,
   findExistingSubfolder, emailFileName, containsSensitive, isSensitiveAttachmentName, isBlockedFolderName, safeFileName,
-  GENERIC_DATE_LABELS,
+  GENERIC_DATE_LABELS, isEstateProbateSite, telHref,
 } from './matter.js';
 import { emailToPdf } from './emailpdf.js';
 import { fileToMatter } from './fileflow.js';
@@ -117,6 +117,16 @@ function kv(dl, label, value, placeholderNote) {
   dl.append(value ? el('dd', { textContent: value }) : el('dd', { className: 'ph', textContent: placeholderNote || 'not recorded' }));
 }
 
+/** Client Phone row: tel: link when the number is usable; omitted when blank or invalid. */
+function kvTel(dl, label, phone) {
+  const href = telHref(phone);
+  if (!href) return;
+  const dd = el('dd');
+  dd.append(el('a', { href, textContent: String(phone).trim() }));
+  dl.append(el('dt', { textContent: label }));
+  dl.append(dd);
+}
+
 let detailsSeq = 0;
 async function renderDetails() {
   const seq = ++detailsSeq;
@@ -151,12 +161,17 @@ function drawDetails(m, pp) {
     const dl = el('dl', { className: 'kv' });
     kv(dl, 'Type', ms.caseType);
     kv(dl, 'Client', ms.client);
-    kv(dl, 'Property', ms.address);
-    kv(dl, 'Other attorney', (ms.otherAttorney || ms.otherAttorneyEmail) && `${ms.otherAttorney || ms.otherAttorneyEmail}${ms.otherAttorney && ms.otherAttorneyEmail ? ` <${ms.otherAttorneyEmail}>` : ''}`);
+    kvTel(dl, 'Client Phone', ms.clientPhone);
+    // Estate & Probate list has no Property or Other Attorney columns; omit those labels there only.
+    if (!isEstateProbateSite(m)) {
+      kv(dl, 'Property', ms.address);
+      kv(dl, 'Other attorney', (ms.otherAttorney || ms.otherAttorneyEmail) && `${ms.otherAttorney || ms.otherAttorneyEmail}${ms.otherAttorney && ms.otherAttorneyEmail ? ` <${ms.otherAttorneyEmail}>` : ''}`);
+    }
     kv(dl, 'Status', ms.status?.list);
     kv(dl, 'Notes', ms.notes);
     for (const x of ms.extra || []) kv(dl, x.label, x.value);
     card.append(dl);
+    drawParties(box, m, ms);
     const dateRows = Object.entries(GENERIC_DATE_LABELS).map(([key, label]) => ({ key, label, date: dateOnly(ms.dates?.[key]) })).filter((r) => r.date);
     if (dateRows.length) {
       const tbl = el('table', { className: 'dates' });
@@ -179,6 +194,7 @@ function drawDetails(m, pp) {
   const dl = el('dl', { className: 'kv' });
   kv(dl, 'Type', ms.caseType);
   kv(dl, 'Client', ms.client && ms.client + src('client'));
+  kvTel(dl, 'Client Phone', ms.clientPhone);
   kv(dl, 'Property', ms.address && ms.address + src('address'), missing);
   kv(dl, 'Other attorney', (ms.otherAttorney || ms.otherAttorneyEmail) && `${ms.otherAttorney || ms.otherAttorneyEmail}${ms.otherAttorney && ms.otherAttorneyEmail ? ` <${ms.otherAttorneyEmail}>` : ''}${src('otherAttorney')}`, missing);
   kv(dl, 'Title company', ms.titleCompany && ms.titleCompany + src('titleCompany'), missing);
@@ -205,6 +221,49 @@ function drawDetails(m, pp) {
   }
   box.append(el('div', { className: 'card' }, tbl));
   box.append(el('p', { className: 'meta', textContent: pp.summary ? 'Sources: PracticePanther (PP) first, SharePoint Case Milestones (CM) for the rest. Read-only. Dates in Eastern time.' : 'Source: SharePoint Case Milestones list (read-only). Dates in Eastern time.' }));
+}
+
+const fmtEt = (iso) => {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return `${d.toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })} ET`;
+};
+
+function personLi(p, withRole) {
+  const li = el('li');
+  li.append(el('span', { textContent: `${withRole && p.role ? `${p.role}: ` : ''}${p.name}` }));
+  if (p.email && p.email !== p.name) li.append(' ', el('a', { href: `mailto:${p.email}`, textContent: `<${p.email}>` }));
+  else if (p.email) li.firstChild.replaceWith(el('a', { href: `mailto:${p.email}`, textContent: `${withRole && p.role ? `${p.role}: ` : ''}${p.email}` }));
+  if (p.phone) li.append(el('span', { className: 'meta', textContent: ` · ${p.phone}` }));
+  return li;
+}
+
+/** Clients, contacts and the last email sent to a client (columns on Litigation Matters; any list that adds them shows them too). */
+function drawParties(box, m, ms) {
+  const clients = ms.clients || [];
+  const contacts = ms.contacts || [];
+  const last = ms.lastClientEmail;
+  const expect = m.siteKey === 'litigation';
+  if (!expect && !clients.length && !contacts.length && !last) return;
+  const card = el('div', { className: 'card parties' });
+  card.append(el('h3', { textContent: `Clients (${clients.length})` }));
+  if (clients.length) card.append(el('ul', { className: 'people' }, ...clients.map((p) => personLi(p, false))));
+  else card.append(el('p', { className: 'ph', textContent: 'No clients recorded on the list yet.' }));
+  card.append(el('h3', { textContent: `Contacts (${contacts.length})` }));
+  if (contacts.length) card.append(el('ul', { className: 'people' }, ...contacts.map((p) => personLi(p, true))));
+  else card.append(el('p', { className: 'ph', textContent: 'No other contacts recorded on the list yet.' }));
+  card.append(el('h3', { textContent: 'Last email to client' }));
+  if (last && (last.url || last.date)) {
+    const p = el('p', { className: 'lastmail' });
+    const label = last.subject || '(no subject)';
+    p.append(last.url ? el('a', { href: last.url, target: '_blank', rel: 'noopener', textContent: label }) : el('span', { textContent: label }));
+    const bits = [fmtEt(last.date), last.to && `to ${last.to}`, last.mailbox && `from ${last.mailbox}`].filter(Boolean);
+    if (bits.length) p.append(el('br'), el('span', { className: 'meta', textContent: bits.join(' · ') }));
+    card.append(p);
+  } else {
+    card.append(el('p', { className: 'ph', textContent: clients.length ? 'None found yet (Power Automate fills this in).' : 'Add client emails to the list first.' }));
+  }
+  box.append(card);
 }
 
 /* ---------------- File to Matter ---------------- */
