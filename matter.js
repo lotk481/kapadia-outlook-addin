@@ -1,5 +1,5 @@
 // Pure helpers for the read-mode features (File to Matter + Matter sidebar). No DOM, no Office, no network.
-import { extractMatterNumbers } from './logic.js?v=1.3.2';
+import { extractMatterNumbers } from './logic.js?v=1.3.3';
 
 /* ---------------- Matter folders ---------------- */
 
@@ -275,6 +275,11 @@ export function telHref(raw) {
   return 'tel:' + (digits.startsWith('+') ? '+' + just : just);
 }
 
+/** True when a tracking-list row has a docket number (the matter has been filed). */
+export function hasDocket(docket) {
+  return String(docket == null ? '' : docket).trim().length > 0;
+}
+
 const pickField = (f, keys) => { for (const k of keys) if (f[k] != null && f[k] !== '') return f[k]; return null; };
 const asUrl = (v) => (v && typeof v === 'object' ? (v.Url || v.url || '') : (typeof v === 'string' ? v : '')) || '';
 
@@ -302,10 +307,13 @@ export function genericListToMatter(fields) {
     court: pickField(f, ['NextCourtDate']) || null,
     issuance: pickField(f, ['Issuance_x0020_Date_x0020_to_x00']) || null,
   };
+  const court = pickField(f, ['Court']) || '';
+  const docket = pickField(f, ['DocketNo_x002e_', 'DocketNo', 'DocketNumber', 'Docket']) || '';
+  const judge = pickField(f, ['Judge', 'AssignedJudge', 'Assigned_x0020_Judge']) || '';
+  const judgePhone = pickField(f, ['JudgePhone', 'Judge_x0020_Phone', 'ChambersPhone']) || '';
   const extra = [];
   const push = (label, value) => { if (value != null && value !== '') extra.push({ label, value: typeof value === 'boolean' ? boolish(value) : value }); };
-  push('Court', pickField(f, ['Court']));
-  push('Docket', pickField(f, ['DocketNo_x002e_', 'DocketNo', 'Docket']));
+  // Court / Docket / Judge / Judge Phone are first-class fields, shown in the sidebar only when a docket is present.
   push('Notes', pickField(f, ['Notes']));
   push('Retainer signed', boolish(pickField(f, ['Retainer_x0020_Signed'])));
   push('Retainer paid', pickField(f, ['Retainer_x0020_Paid']));
@@ -321,6 +329,10 @@ export function genericListToMatter(fields) {
     caseType: pickField(f, ['TestamentaryPlan', 'CaseType', 'Category', 'MatterType']) || '',
     client: pickField(f, ['ClientNames', 'ClientName', 'Client']) || (pm.label || title) || '',
     clientPhone: pickField(f, ['ClientPhone', 'Client_x0020_Phone', 'ClientPhoneNumber']) || '',
+    court,
+    docket,
+    judge,
+    judgePhone,
     address: pickField(f, ['PropertyAddress', 'Premises', 'Address']) || '',
     otherAttorney: pickField(f, ['OtherAttorney', 'OpposingAttorney']) || '',
     otherAttorneyEmail: pickField(f, ['OpposingAttorneyEmail', 'Opposing_x0020_Attorney_x0020_Em']) || '',
