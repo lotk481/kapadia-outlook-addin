@@ -1,5 +1,5 @@
 // File to Matter: dedupe-then-upload orchestration (no DOM/Office, so it is unit-tested against a fake Graph).
-import { duplicateCheck, safeFileName, isSensitiveAttachmentName, isBlockedFolderName } from './matter.js?v=1.3.2';
+import { duplicateCheck, safeFileName, isSensitiveAttachmentName, isBlockedFolderName } from './matter.js?v=1.3.3';
 
 /**
  * graph: createGraph() client. matter: { id, driveId, name }. subfolderName: e.g. "Inspection".
