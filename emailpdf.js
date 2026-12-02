@@ -1,7 +1,7 @@
 // Builds a simple, text-only PDF of an email (headers + plain-text body) in Times Roman 11 pt, office style.
 // Uses pdf-lib (vendored as lib/pdf-lib.min.js → global PDFLib; tests pass the npm module in).
 // Formatting, inline images and tables in HTML mail are not reproduced; the original .eml can be saved alongside.
-import { winAnsiSafe, wrapLines, tidyBody } from './matter.js?v=1.3.2';
+import { winAnsiSafe, wrapLines, tidyBody } from './matter.js?v=1.3.3';
 
 export async function emailToPdf(PDFLib, email) {
   const { PDFDocument, StandardFonts, rgb } = PDFLib;
