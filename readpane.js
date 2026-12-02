@@ -1,16 +1,16 @@
 // Read-mode task pane: Matter sidebar + File to Matter. Reads the open email through Office.js only
 // (no Mail.Read scope, and nothing here changes the message's read/unread state).
-import { createAuth } from './auth.js?v=1.3.2';
-import { createGraph } from './graph.js?v=1.3.2';
-import { createPpClient } from './pp.js?v=1.3.2';
-import { humanSize } from './logic.js?v=1.3.2';
+import { createAuth } from './auth.js?v=1.3.3';
+import { createGraph } from './graph.js?v=1.3.3';
+import { createPpClient } from './pp.js?v=1.3.3';
+import { humanSize } from './logic.js?v=1.3.3';
 import {
   rankMatters, autoPick, listRowToMatter, mergePp, keyDates, dateOnly, daysBetween, suggestSubfolder, STANDARD_SUBFOLDERS,
   findExistingSubfolder, emailFileName, containsSensitive, isSensitiveAttachmentName, isBlockedFolderName, safeFileName,
-  GENERIC_DATE_LABELS, isEstateProbateSite, telHref,
-} from './matter.js?v=1.3.2';
-import { emailToPdf } from './emailpdf.js?v=1.3.2';
-import { fileToMatter } from './fileflow.js?v=1.3.2';
+  GENERIC_DATE_LABELS, isEstateProbateSite, telHref, hasDocket,
+} from './matter.js?v=1.3.3';
+import { emailToPdf } from './emailpdf.js?v=1.3.3';
+import { fileToMatter } from './fileflow.js?v=1.3.3';
 
 /* global Office, PDFLib */
 const cfg = window.ADDIN_CONFIG;
@@ -165,6 +165,13 @@ function drawDetails(m, pp) {
     kv(dl, 'Type', ms.caseType);
     kv(dl, 'Client', ms.client);
     kvTel(dl, 'Client Phone', ms.clientPhone);
+    // Filed matters only: Court, Docket Number, Judge, Judge Phone (Judge Phone uses the same "not on file" placeholder as Client Phone).
+    if (hasDocket(ms.docket)) {
+      kv(dl, 'Court', ms.court, 'not on file');
+      kv(dl, 'Docket Number', ms.docket, 'not on file');
+      kv(dl, 'Judge', ms.judge, 'not on file');
+      kvTel(dl, 'Judge Phone', ms.judgePhone);
+    }
     // Estate & Probate list has no Property or Other Attorney columns; omit those labels there only.
     if (!isEstateProbateSite(m)) {
       kv(dl, 'Property', ms.address);
@@ -378,7 +385,7 @@ async function refreshForItem() {
 Office.onReady(async (info) => {
   if (info.host !== Office.HostType.Outlook) return;
   const sub = document.querySelector('header .sub');
-  if (sub) sub.textContent = 'SharePoint · all matter sites · v1.3.2';
+  if (sub) sub.textContent = 'SharePoint · all matter sites · v1.3.3';
   const auth = createAuth(cfg);
   graph = createGraph({ getToken: auth.getToken, config: cfg, storage: sessionStorage });
   ppClient = createPpClient({ getToken: () => auth.getToken(), config: cfg });
